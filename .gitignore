@@ -3,3 +3,6 @@ __pycache__/
 .cache/
 reports/analysis_stats/
 reports/*/analysis_stats/
+weights/stage1/*
+!weights/stage1/.gitkeep
+log/stage1/*.log

@@ -1,0 +1,47 @@
+seed: 99
+device: cuda
+
+model:
+  ckpt_dir: /home/iclab/.llama/checkpoints/Llama3.2-1B-Instruct
+  tokenizer_path: null
+
+dataset:
+  name: wikitext
+  config_name: wikitext-2-raw-v1
+  train_split: train
+  validation_split: validation
+  text_field: text
+  train_token_cache_path: .cache/wikitext2_train_tokens.pt
+  validation_token_cache_path: .cache/wikitext2_validation_tokens.pt
+
+target:
+  rank_report_path: reports/trial_260423.md
+  residual_rank: 32
+  alpha_init: 0.0
+  freeze_trunk: true
+  train_alpha: true
+
+train:
+  seq_len: 2048
+  batch_size: 1
+  samples_per_epoch: 1024
+  epochs: 5
+  lr: 0.001
+  weight_decay: 0.0
+  grad_clip: 1.0
+  amp_dtype: bf16
+  log_every: 1
+
+eval:
+  seq_len: 2048
+  batch_size: 1
+  train_samples: 128
+  samples: 128
+
+loss:
+  mse_weight: 1.0
+  cosine_weight: 0.1
+  residual_weight: 0.0001
+
+save:
+  output_dir: weights/stage1

@@ -230,3 +230,14 @@ Layer level과 model level을 모두 본다.
 2. SVD only 대비 nonlinear residual이 얼마나 개선을 주는가
 3. 어떤 layer가 ERNLR에 더 잘 맞는가
 4. 동일 성능에서 얼마나 작은 rank와 작은 nonlinear branch까지 줄일 수 있는가
+
+## 8. Implementation Checklist
+
+- [x] Define Stage 1 local reconstruction objective around teacher activations.
+- [x] Add `model/effective_model.py` with effective-rank linear replacement modules and an effective transformer skeleton.
+- [x] Add `scripts/ernlr_stage1.py` for YAML-driven Stage 1 local training.
+- [x] Add `sh/ernlr_stage1.sh` launcher.
+- [x] Add `cfg/ernlr_stage1.yaml` with default hyperparameters and output path under `weights/stage1`.
+- [x] Reserve `weights/stage1/` as the default checkpoint directory.
+- [ ] Add Stage 2 global alignment training.
+- [ ] Integrate trained ERNLR weights into end-to-end perplexity evaluation.

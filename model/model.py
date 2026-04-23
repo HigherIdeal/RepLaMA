@@ -33,6 +33,12 @@ def linear_matmul(x: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
     return torch.matmul(x, weight.t())
 
 
+def apply_linear(module: nn.Module, x: torch.Tensor) -> torch.Tensor:
+    if hasattr(module, "weight"):
+        return linear_matmul(x, module.weight)
+    return module(x)
+
+
 @dataclass
 class ModelArgs:
     dim: int = 4096
@@ -139,6 +145,7 @@ class Attention(nn.Module):
         self.n_local_kv_heads = self.n_kv_heads // model_parallel_size
         self.n_rep = self.n_local_heads // self.n_local_kv_heads
         self.head_dim = args.dim // args.n_heads
+        self.use_cache = True
 
         self.wq = ColumnParallelLinear(
             args.dim,
@@ -186,11 +193,11 @@ class Attention(nn.Module):
         bsz, seqlen, _ = x.shape
         emit_analysis(self.layer_id, "attn_qkv_in", x)
 
-        xq = linear_matmul(x, self.wq.weight)
+        xq = apply_linear(self.wq, x)
         emit_analysis(self.layer_id, "q_out", xq)
-        xk = linear_matmul(x, self.wk.weight)
+        xk = apply_linear(self.wk, x)
         emit_analysis(self.layer_id, "k_out", xk)
-        xv = linear_matmul(x, self.wv.weight)
+        xv = apply_linear(self.wv, x)
         emit_analysis(self.layer_id, "v_out", xv)
 
         xq = xq.view(bsz, seqlen, self.n_local_heads, self.head_dim)
@@ -199,13 +206,16 @@ class Attention(nn.Module):
 
         xq, xk = apply_rotary_emb(xq, xk, freqs_cis=freqs_cis)
 
-        self.cache_k = self.cache_k.to(xq)
-        self.cache_v = self.cache_v.to(xq)
-        self.cache_k[:bsz, start_pos : start_pos + seqlen] = xk
-        self.cache_v[:bsz, start_pos : start_pos + seqlen] = xv
-
-        keys = self.cache_k[:bsz, : start_pos + seqlen]
-        values = self.cache_v[:bsz, : start_pos + seqlen]
+        if self.use_cache:
+            self.cache_k = self.cache_k.to(xq)
+            self.cache_v = self.cache_v.to(xq)
+            self.cache_k[:bsz, start_pos : start_pos + seqlen] = xk
+            self.cache_v[:bsz, start_pos : start_pos + seqlen] = xv
+            keys = self.cache_k[:bsz, : start_pos + seqlen]
+            values = self.cache_v[:bsz, : start_pos + seqlen]
+        else:
+            keys = xk
+            values = xv
         keys = repeat_kv(keys, self.n_rep)
         values = repeat_kv(values, self.n_rep)
 
@@ -219,7 +229,7 @@ class Attention(nn.Module):
         output = torch.matmul(scores, values)
         output = output.transpose(1, 2).contiguous().view(bsz, seqlen, -1)
         emit_analysis(self.layer_id, "attn_o_in", output)
-        xo = linear_matmul(output, self.wo.weight)
+        xo = apply_linear(self.wo, output)
         emit_analysis(self.layer_id, "o_out", xo)
         return xo
 
@@ -250,13 +260,13 @@ class FeedForward(nn.Module):
 
     def forward(self, x):
         emit_analysis(self.layer_id, "ffn_w1w3_in", x)
-        x1 = linear_matmul(x, self.w1.weight)
+        x1 = apply_linear(self.w1, x)
         emit_analysis(self.layer_id, "w1_out", x1)
-        x3 = linear_matmul(x, self.w3.weight)
+        x3 = apply_linear(self.w3, x)
         emit_analysis(self.layer_id, "w3_out", x3)
         gated = F.silu(x1) * x3
         emit_analysis(self.layer_id, "ffn_w2_in", gated)
-        x2 = linear_matmul(gated, self.w2.weight)
+        x2 = apply_linear(self.w2, gated)
         emit_analysis(self.layer_id, "w2_out", x2)
         return x2
 
