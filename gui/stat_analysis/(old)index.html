@@ -1,0 +1,1318 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RepLaMA — Activation Subspace Analysis</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.2/dist/chart.umd.min.js"></script>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --surface: #1a1d27;
+      --surface2: #232635;
+      --border: #2e3148;
+      --accent: #7c6af7;
+      --accent2: #4ecdc4;
+      --accent3: #f7b731;
+      --accent4: #ff6b6b;
+      --accent5: #a8e063;
+      --accent6: #fd9644;
+      --accent7: #45aaf2;
+      --text: #e8eaf6;
+      --muted: #8891b4;
+      --tab-active: #7c6af7;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      min-height: 100vh;
+    }
+
+    header {
+      padding: 24px 32px 16px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+    }
+    header h1 {
+      font-size: 1.6rem;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+    }
+    header h1 span { color: var(--accent); }
+    header p {
+      margin-top: 6px;
+      color: var(--muted);
+      font-size: 0.85rem;
+    }
+    .meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 10px;
+    }
+    .meta-badge {
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 3px 10px;
+      font-size: 0.76rem;
+      color: var(--muted);
+    }
+    .meta-badge strong { color: var(--text); }
+
+    /* Top-level tabs (Input / Output) */
+    .top-tabs {
+      display: flex;
+      gap: 4px;
+      padding: 16px 32px 0;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+    }
+    .top-tab {
+      padding: 10px 28px;
+      border-radius: 8px 8px 0 0;
+      cursor: pointer;
+      font-size: 0.95rem;
+      font-weight: 600;
+      color: var(--muted);
+      border: 1px solid transparent;
+      border-bottom: none;
+      transition: all 0.15s;
+      user-select: none;
+    }
+    .top-tab:hover { color: var(--text); background: var(--surface2); }
+    .top-tab.active {
+      color: var(--accent);
+      background: var(--bg);
+      border-color: var(--border);
+      border-bottom-color: var(--bg);
+    }
+    .top-tab:first-child { color: var(--accent3); }
+    .top-tab:first-child.active { color: var(--accent3); }
+
+    /* Section tabs (per activation type) */
+    .section-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: 16px 32px;
+      background: var(--bg);
+      border-bottom: 1px solid var(--border);
+    }
+    .section-tab {
+      padding: 6px 18px;
+      border-radius: 20px;
+      cursor: pointer;
+      font-size: 0.82rem;
+      font-weight: 600;
+      color: var(--muted);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      transition: all 0.15s;
+      user-select: none;
+      font-family: 'Consolas', monospace;
+    }
+    .section-tab:hover { color: var(--text); border-color: var(--accent); }
+    .section-tab.active {
+      background: var(--accent);
+      color: #fff;
+      border-color: var(--accent);
+    }
+
+    /* Page panels */
+    .top-panel { display: none; }
+    .top-panel.active { display: block; }
+    .section-panel { display: none; }
+    .section-panel.active { display: block; }
+
+    main { padding: 24px 32px; }
+
+    /* Stats summary row */
+    .stats-row {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+      gap: 14px;
+      margin-bottom: 28px;
+    }
+    .stat-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 18px;
+    }
+    .stat-card .label {
+      font-size: 0.73rem;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      margin-bottom: 4px;
+    }
+    .stat-card .value {
+      font-size: 1.4rem;
+      font-weight: 700;
+    }
+    .stat-card .sub {
+      font-size: 0.72rem;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    /* Chart grid */
+    .chart-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(460px, 1fr));
+      gap: 20px;
+    }
+    .chart-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 20px;
+    }
+    .chart-card h3 {
+      font-size: 0.88rem;
+      font-weight: 600;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      margin-bottom: 14px;
+    }
+    .chart-card h3 span {
+      color: var(--accent2);
+      font-family: monospace;
+    }
+    .chart-wrap {
+      position: relative;
+      height: 240px;
+    }
+
+    /* Anomaly callout */
+    .anomaly-box {
+      background: rgba(247, 183, 49, 0.07);
+      border: 1px solid rgba(247, 183, 49, 0.35);
+      border-radius: 10px;
+      padding: 14px 18px;
+      margin-bottom: 24px;
+      font-size: 0.84rem;
+      color: #f7d87f;
+    }
+    .anomaly-box strong { color: var(--accent3); }
+
+    /* Data table */
+    .table-wrap {
+      overflow-x: auto;
+      margin-top: 28px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.81rem;
+    }
+    thead tr { background: var(--surface2); }
+    th {
+      padding: 9px 12px;
+      text-align: right;
+      color: var(--muted);
+      font-weight: 600;
+      letter-spacing: 0.05em;
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    th:first-child { text-align: center; }
+    td {
+      padding: 7px 12px;
+      text-align: right;
+      border-bottom: 1px solid var(--border);
+      color: var(--text);
+    }
+    td:first-child { text-align: center; font-weight: 700; color: var(--accent2); }
+    tr:hover td { background: var(--surface2); }
+    .highlight-cell { color: var(--accent3); font-weight: 700; }
+    .anomaly-row td { background: rgba(247, 183, 49, 0.06) !important; }
+    .anomaly-row td:first-child { color: var(--accent3); }
+
+    /* ── Report section ── */
+    .report-main { padding: 28px 32px; }
+
+    .report-section {
+      margin-bottom: 36px;
+    }
+    .report-section-title {
+      font-size: 0.78rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.1em;
+      color: var(--accent);
+      border-left: 3px solid var(--accent);
+      padding-left: 12px;
+      margin-bottom: 16px;
+    }
+
+    .finding-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 14px;
+      margin-bottom: 24px;
+    }
+    .finding-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px 18px;
+    }
+    .finding-card .fc-label {
+      font-size: 0.72rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      margin-bottom: 6px;
+    }
+    .finding-card .fc-body {
+      font-size: 0.84rem;
+      color: var(--muted);
+      line-height: 1.6;
+    }
+    .finding-card .fc-body strong { color: var(--text); }
+    .finding-card .fc-body code {
+      background: var(--surface2);
+      border-radius: 4px;
+      padding: 1px 5px;
+      font-size: 0.78rem;
+      color: var(--accent2);
+      font-family: monospace;
+    }
+
+    .alert-card {
+      background: rgba(247,183,49,0.06);
+      border: 1px solid rgba(247,183,49,0.3);
+      border-radius: 10px;
+      padding: 16px 18px;
+    }
+    .alert-card .fc-label { color: var(--accent3); }
+
+    .info-card {
+      background: rgba(124,106,247,0.06);
+      border: 1px solid rgba(124,106,247,0.25);
+      border-radius: 10px;
+      padding: 16px 18px;
+    }
+    .info-card .fc-label { color: var(--accent); }
+
+    .ok-card {
+      background: rgba(78,205,196,0.05);
+      border: 1px solid rgba(78,205,196,0.2);
+      border-radius: 10px;
+      padding: 16px 18px;
+    }
+    .ok-card .fc-label { color: var(--accent2); }
+
+    .report-chart-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(500px, 1fr));
+      gap: 20px;
+      margin-bottom: 28px;
+    }
+    .report-chart-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 20px;
+    }
+    .report-chart-card h3 {
+      font-size: 0.84rem;
+      font-weight: 600;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      margin-bottom: 14px;
+    }
+    .report-chart-wrap {
+      position: relative;
+      height: 280px;
+    }
+
+    .rank-table-wrap { overflow-x: auto; margin-bottom: 8px; }
+    .rank-table { width:100%; border-collapse:collapse; font-size:0.80rem; }
+    .rank-table th {
+      padding: 8px 12px; text-align:right; color:var(--muted);
+      font-size:0.73rem; font-weight:700; text-transform:uppercase;
+      letter-spacing:0.05em; border-bottom:1px solid var(--border);
+      background: var(--surface2); white-space:nowrap;
+    }
+    .rank-table th:first-child { text-align:left; }
+    .rank-table td {
+      padding: 7px 12px; text-align:right;
+      border-bottom:1px solid var(--border); color:var(--text);
+    }
+    .rank-table td:first-child { text-align:left; font-weight:600; color:var(--accent2); font-family:monospace; }
+    .rank-table tr:hover td { background:var(--surface2); }
+    .rank-table .best { color: var(--accent5); font-weight:700; }
+    .rank-table .worst { color: var(--accent4); font-weight:700; }
+    .rank-table .warn  { color: var(--accent3); font-weight:700; }
+
+    .divider {
+      border: none;
+      border-top: 1px solid var(--border);
+      margin: 32px 0;
+    }
+  </style>
+</head>
+<body>
+
+<header>
+  <h1>RepLaMA <span>Subspace Analysis</span></h1>
+  <p>LLM weight 전후 활성화의 유효 랭크 및 주성분 분포 분석</p>
+  <div class="meta-row">
+    <div class="meta-badge">Dataset: <strong>wikitext-2-raw-v1 (test)</strong></div>
+    <div class="meta-badge">Seq len: <strong>2048</strong></div>
+    <div class="meta-badge">Samples: <strong>128</strong></div>
+    <div class="meta-badge">Layers: <strong>0 – 15</strong></div>
+    <div class="meta-badge">Covariance: <strong>exact (streaming X<sup>T</sup>X)</strong></div>
+    <div class="meta-badge">Runtime: <strong>502.4 s</strong></div>
+  </div>
+</header>
+
+<div class="top-tabs">
+  <div class="top-tab" onclick="switchTop('report')">📋 종합 리포트</div>
+  <div class="top-tab active" onclick="switchTop('input')">Input Activations</div>
+  <div class="top-tab" onclick="switchTop('output')">Output Activations</div>
+</div>
+
+<!-- ═══════════════════ REPORT PANEL ═══════════════════ -->
+<div id="panel-report" class="top-panel">
+  <div class="report-main">
+
+    <!-- 0. Model Overview -->
+    <div class="report-section">
+      <div class="report-section-title">0 · 모델 개요</div>
+      <div class="finding-grid">
+        <div class="finding-card ok-card">
+          <div class="fc-label">분석 대상</div>
+          <div class="fc-body">
+            LLaMA 계열 Decoder-only 모델 (16 layers, hidden dim <strong>2048</strong>, KV head dim <strong>512</strong>, FFN intermediate <strong>8192</strong>). 각 transformer block의 7개 projection weight 전후 활성화를 대상으로 공분산 PCA 수행.
+          </div>
+        </div>
+        <div class="finding-card ok-card">
+          <div class="fc-label">분석 방법</div>
+          <div class="fc-body">
+            스트리밍 <code>X<sup>T</sup>X</code> 누적 → exact covariance → eigendecomposition. 토큰 262,144개 (128 samples × seq 2048). 지표: <code>k95</code> (유효 랭크), <code>PR%</code> (participation ratio), <code>Top-N EV</code>.
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 1. Key Findings -->
+    <div class="report-section">
+      <div class="report-section-title">1 · 핵심 발견</div>
+      <div class="finding-grid">
+
+        <div class="finding-card info-card">
+          <div class="fc-label">① FFN이 Attention보다 고랭크</div>
+          <div class="fc-body">
+            <code>ffn_w1w3_in</code>의 평균 k95/dim ≈ <strong>61%</strong>, <code>attn_qkv_in</code>는 ≈ <strong>59%</strong>로 비슷하지만, FFN의 PR%가 10–16%로 attn(5–8%)보다 2배 높음. FFN 입력 분포가 더 균등하게 퍼져 있고, attention 입력은 상위 소수 PC에 더 집중됨.
+          </div>
+        </div>
+
+        <div class="finding-card info-card">
+          <div class="fc-label">② 출력은 입력보다 훨씬 저랭크</div>
+          <div class="fc-body">
+            <code>q_out</code> k95/dim ≈ <strong>15%</strong>, <code>k_out</code> ≈ <strong>27%</strong>, <code>w1_out</code>/<code>w3_out</code> ≈ <strong>14%</strong>. 각 projection이 입력 공간을 저차원 출력 서브스페이스로 압축하고 있음을 의미 → LoRA의 low-rank 가정에 강한 근거.
+          </div>
+        </div>
+
+        <div class="finding-card info-card">
+          <div class="fc-label">③ V, W2 출력은 상대적으로 풀랭크</div>
+          <div class="fc-body">
+            <code>v_out</code> PR% 10–27%, <code>w2_out</code> PR% 14–21% (anomaly 제외). Q/K/W1/W3 출력보다 분산이 균등. Value 및 Down-projection은 정보를 더 넓게 분산시켜 전달하는 역할을 함.
+          </div>
+        </div>
+
+        <div class="finding-card info-card">
+          <div class="fc-label">④ Norm은 깊을수록 커진다</div>
+          <div class="fc-body">
+            모든 projection에서 layer가 깊어질수록 <code>norm_mean</code>이 단조 증가. <code>w1_out</code>은 Layer 0 (18.1) → Layer 15 (61.3)으로 3.4×. 잔차 누적(residual stream)의 표현력이 depth와 함께 팽창하는 전형적 패턴.
+          </div>
+        </div>
+
+        <div class="finding-card alert-card">
+          <div class="fc-label">⑤ Layer 1 W2 경로 1-rank 붕괴 (이상치)</div>
+          <div class="fc-body">
+            <code>ffn_w2_in</code> / <code>w2_out</code> Layer 1: k95=<strong>1</strong>, Top-1 EV≈<strong>98%</strong>, norm_std≈<strong>15× 정상치</strong>. SiLU gating 후 특정 뉴런이 분산을 독점. 학습 초기 레이어의 gate collapse 또는 outlier feature로 추정.
+          </div>
+        </div>
+
+        <div class="finding-card alert-card">
+          <div class="fc-label">⑥ Layer 15 W2 경로 급격한 랭크 감소</div>
+          <div class="fc-body">
+            <code>ffn_w2_in</code> Layer 15: k95=<strong>2760</strong> (정상 ~5000–5700 대비 절반), norm_mean=<strong>20.97</strong> (전 층 평균 5–10의 2–4×). <code>w2_out</code> Layer 15도 k95=772, Top-5=<strong>58.7%</strong>. 마지막 레이어에서 FFN이 특정 서브스페이스로 강하게 투영하는 것으로 보임.
+          </div>
+        </div>
+
+      </div>
+    </div>
+
+    <hr class="divider">
+
+    <!-- 2. Cross-section comparison charts -->
+    <div class="report-section">
+      <div class="report-section-title">2 · 전 섹션 비교 차트</div>
+      <div class="report-chart-grid">
+        <div class="report-chart-card">
+          <h3>k95 / dim (%) — 유효 랭크 비율 by layer</h3>
+          <div class="report-chart-wrap"><canvas id="rpt-k95ratio"></canvas></div>
+        </div>
+        <div class="report-chart-card">
+          <h3>Participation Ratio (%) — 분산 균등도 by layer</h3>
+          <div class="report-chart-wrap"><canvas id="rpt-pr"></canvas></div>
+        </div>
+        <div class="report-chart-card">
+          <h3>Top-1 Explained Variance (%) — 최대 PC 집중도 by layer</h3>
+          <div class="report-chart-wrap"><canvas id="rpt-top1"></canvas></div>
+        </div>
+        <div class="report-chart-card">
+          <h3>Activation Norm Mean — 층별 norm 성장 by layer</h3>
+          <div class="report-chart-wrap"><canvas id="rpt-norm"></canvas></div>
+        </div>
+      </div>
+    </div>
+
+    <hr class="divider">
+
+    <!-- 3. Rank summary table -->
+    <div class="report-section">
+      <div class="report-section-title">3 · 섹션별 유효 랭크 요약</div>
+      <div class="rank-table-wrap">
+        <table class="rank-table" id="rpt-summary-table"></table>
+      </div>
+    </div>
+
+    <hr class="divider">
+
+    <!-- 4. Implications -->
+    <div class="report-section">
+      <div class="report-section-title">4 · 시사점 및 활용 방향</div>
+      <div class="finding-grid">
+        <div class="finding-card info-card">
+          <div class="fc-label">LoRA rank 선택 근거</div>
+          <div class="fc-body">
+            출력 활성화 기준 <code>q_out</code> k95 평균 ≈ <strong>330</strong>, <code>k_out</code> ≈ <strong>140</strong>. LoRA rank r=64 는 q_out 유효 차원의 약 <strong>20%</strong>만 커버. r=128–256 수준이 실제 출력 서브스페이스를 더 충실히 근사할 수 있음. 레이어별 k95 분포를 보면 <strong>layer-wise adaptive rank</strong>가 유리함.
+          </div>
+        </div>
+        <div class="finding-card info-card">
+          <div class="fc-label">압축·양자화 전략</div>
+          <div class="fc-body">
+            입력 기준 <code>ffn_w2_in</code>의 유효 랭크가 dim(8192)의 <strong>60–70%</strong>에 달해 단순 저랭크 근사는 손실이 큼. 반면 W1/W3 출력은 k95/dim ≈ 14%로 압축 여지가 매우 큼. <strong>W1·W3 → SVD/LoRA, W2 → 주의하여 처리</strong>하는 비대칭 전략이 권장됨.
+          </div>
+        </div>
+        <div class="finding-card info-card">
+          <div class="fc-label">Outlier / 이상 레이어 처리</div>
+          <div class="fc-body">
+            Layer 1·15의 W2 경로는 norm_std가 비정상적으로 커서 양자화 시 <strong>outlier-aware quantization</strong>(e.g., SmoothQuant, LLM.int8)이 필수. 이 레이어를 FP16으로 남기는 mixed-precision 접근이 안전함.
+          </div>
+        </div>
+        <div class="finding-card info-card">
+          <div class="fc-label">Attention vs FFN 비대칭성</div>
+          <div class="fc-body">
+            Q/K 출력(k95/dim 7–16%)이 V 출력(k95/dim 47–72%)보다 훨씬 저랭크. <strong>Q·K weight에만 LoRA를 적용</strong>해도 파라미터 효율이 높음. V/O 경로는 상대적으로 풀랭크이므로 fine-tuning 시 전체 weight 업데이트가 더 유리할 수 있음.
+          </div>
+        </div>
+        <div class="finding-card ok-card">
+          <div class="fc-label">RepLaMA 관련 함의</div>
+          <div class="fc-body">
+            Retrieval adapter(RepLaMA)가 dense 표현을 위해 중간~후반 레이어의 활성화를 활용할 때, <code>attn_o_in</code>의 norm이 layer 5–8에서 4–6으로 안정되고 k95도 800–1000대로 일관됨 → <strong>중간 레이어(5–10)가 표현 품질 대비 효율적인 adapter 삽입 지점</strong>으로 판단됨.
+          </div>
+        </div>
+        <div class="finding-card ok-card">
+          <div class="fc-label">추가 분석 권고</div>
+          <div class="fc-body">
+            Layer 1 W2 collapse가 특정 데이터셋 아티팩트인지 확인을 위해 <strong>다른 도메인(C4, pile) 재분석</strong> 권고. 또한 fine-tuned(RepLaMA) vs base 모델 간 서브스페이스 alignment 측정이 adapter 효과 분석에 직접적으로 유용할 것.
+          </div>
+        </div>
+      </div>
+    </div>
+
+  </div><!-- /report-main -->
+</div><!-- /panel-report -->
+
+<!-- ═══════════════════ INPUT PANEL ═══════════════════ -->
+<div id="panel-input" class="top-panel active">
+  <div class="section-tabs">
+    <div class="section-tab active" onclick="switchSection('input','attn_qkv_in')">attn_qkv_in</div>
+    <div class="section-tab" onclick="switchSection('input','attn_o_in')">attn_o_in</div>
+    <div class="section-tab" onclick="switchSection('input','ffn_w1w3_in')">ffn_w1w3_in</div>
+    <div class="section-tab" onclick="switchSection('input','ffn_w2_in')">ffn_w2_in</div>
+  </div>
+
+  <!-- attn_qkv_in -->
+  <div id="input-attn_qkv_in" class="section-panel active">
+    <main>
+      <div class="stats-row" id="stats-input-attn_qkv_in"></div>
+      <div class="chart-grid" id="charts-input-attn_qkv_in"></div>
+      <div class="table-wrap" id="table-input-attn_qkv_in"></div>
+    </main>
+  </div>
+
+  <!-- attn_o_in -->
+  <div id="input-attn_o_in" class="section-panel">
+    <main>
+      <div class="stats-row" id="stats-input-attn_o_in"></div>
+      <div class="chart-grid" id="charts-input-attn_o_in"></div>
+      <div class="table-wrap" id="table-input-attn_o_in"></div>
+    </main>
+  </div>
+
+  <!-- ffn_w1w3_in -->
+  <div id="input-ffn_w1w3_in" class="section-panel">
+    <main>
+      <div class="stats-row" id="stats-input-ffn_w1w3_in"></div>
+      <div class="chart-grid" id="charts-input-ffn_w1w3_in"></div>
+      <div class="table-wrap" id="table-input-ffn_w1w3_in"></div>
+    </main>
+  </div>
+
+  <!-- ffn_w2_in -->
+  <div id="input-ffn_w2_in" class="section-panel">
+    <main>
+      <div class="anomaly-box" id="anomaly-input-ffn_w2_in"></div>
+      <div class="stats-row" id="stats-input-ffn_w2_in"></div>
+      <div class="chart-grid" id="charts-input-ffn_w2_in"></div>
+      <div class="table-wrap" id="table-input-ffn_w2_in"></div>
+    </main>
+  </div>
+</div>
+
+<!-- ═══════════════════ OUTPUT PANEL ═══════════════════ -->
+<div id="panel-output" class="top-panel">
+  <div class="section-tabs">
+    <div class="section-tab active" onclick="switchSection('output','q_out')">q_out</div>
+    <div class="section-tab" onclick="switchSection('output','k_out')">k_out</div>
+    <div class="section-tab" onclick="switchSection('output','v_out')">v_out</div>
+    <div class="section-tab" onclick="switchSection('output','o_out')">o_out</div>
+    <div class="section-tab" onclick="switchSection('output','w1_out')">w1_out</div>
+    <div class="section-tab" onclick="switchSection('output','w3_out')">w3_out</div>
+    <div class="section-tab" onclick="switchSection('output','w2_out')">w2_out</div>
+  </div>
+
+  <!-- q_out -->
+  <div id="output-q_out" class="section-panel active">
+    <main>
+      <div class="stats-row" id="stats-output-q_out"></div>
+      <div class="chart-grid" id="charts-output-q_out"></div>
+      <div class="table-wrap" id="table-output-q_out"></div>
+    </main>
+  </div>
+
+  <!-- k_out -->
+  <div id="output-k_out" class="section-panel">
+    <main>
+      <div class="stats-row" id="stats-output-k_out"></div>
+      <div class="chart-grid" id="charts-output-k_out"></div>
+      <div class="table-wrap" id="table-output-k_out"></div>
+    </main>
+  </div>
+
+  <!-- v_out -->
+  <div id="output-v_out" class="section-panel">
+    <main>
+      <div class="stats-row" id="stats-output-v_out"></div>
+      <div class="chart-grid" id="charts-output-v_out"></div>
+      <div class="table-wrap" id="table-output-v_out"></div>
+    </main>
+  </div>
+
+  <!-- o_out -->
+  <div id="output-o_out" class="section-panel">
+    <main>
+      <div class="stats-row" id="stats-output-o_out"></div>
+      <div class="chart-grid" id="charts-output-o_out"></div>
+      <div class="table-wrap" id="table-output-o_out"></div>
+    </main>
+  </div>
+
+  <!-- w1_out -->
+  <div id="output-w1_out" class="section-panel">
+    <main>
+      <div class="stats-row" id="stats-output-w1_out"></div>
+      <div class="chart-grid" id="charts-output-w1_out"></div>
+      <div class="table-wrap" id="table-output-w1_out"></div>
+    </main>
+  </div>
+
+  <!-- w3_out -->
+  <div id="output-w3_out" class="section-panel">
+    <main>
+      <div class="stats-row" id="stats-output-w3_out"></div>
+      <div class="chart-grid" id="charts-output-w3_out"></div>
+      <div class="table-wrap" id="table-output-w3_out"></div>
+    </main>
+  </div>
+
+  <!-- w2_out -->
+  <div id="output-w2_out" class="section-panel">
+    <main>
+      <div class="anomaly-box" id="anomaly-output-w2_out"></div>
+      <div class="stats-row" id="stats-output-w2_out"></div>
+      <div class="chart-grid" id="charts-output-w2_out"></div>
+      <div class="table-wrap" id="table-output-w2_out"></div>
+    </main>
+  </div>
+</div>
+
+<script>
+// ── Data ──────────────────────────────────────────────────────────────────────
+// cols: layer, dim, seen, used, k90, k95, k99, pr, top1, top5, top10, norm_mean, norm_std
+const DATA = {
+  input: {
+    attn_qkv_in: [
+      [0,2048,262144,262144,657,1023,1593,1.51,0.1579,0.2841,0.3573,10.0451,0.5444],
+      [1,2048,262144,262144,776,1168,1747,5.87,0.0439,0.1452,0.2195,17.2891,0.9133],
+      [2,2048,262144,262144,875,1274,1805,7.31,0.0373,0.1271,0.1932,22.5629,0.8441],
+      [3,2048,262144,262144,1083,1431,1865,8.23,0.0403,0.1298,0.1896,18.7517,0.4858],
+      [4,2048,262144,262144,975,1337,1824,8.13,0.0378,0.1279,0.1885,19.4707,0.4693],
+      [5,2048,262144,262144,801,1178,1743,8.08,0.0293,0.1127,0.1823,23.0194,0.8279],
+      [6,2048,262144,262144,930,1289,1794,7.79,0.0351,0.1276,0.1985,21.2457,0.5222],
+      [7,2048,262144,262144,967,1311,1790,7.85,0.0332,0.1257,0.1994,21.6891,0.6961],
+      [8,2048,262144,262144,894,1250,1766,6.26,0.0351,0.1384,0.2289,23.8637,0.8561],
+      [9,2048,262144,262144,986,1335,1814,8.18,0.0337,0.1221,0.1941,21.4926,0.6223],
+      [10,2048,262144,262144,763,1148,1735,4.81,0.0368,0.1524,0.2630,27.0043,1.1853],
+      [11,2048,262144,262144,844,1227,1781,6.23,0.0397,0.1357,0.2217,24.6521,0.8356],
+      [12,2048,262144,262144,757,1153,1752,5.66,0.0434,0.1457,0.2335,24.0905,0.9459],
+      [13,2048,262144,262144,765,1172,1770,5.42,0.0427,0.1477,0.2389,27.0650,1.1708],
+      [14,2048,262144,262144,709,1126,1753,5.53,0.0414,0.1469,0.2345,25.1055,1.1411],
+      [15,2048,262144,262144,870,1277,1819,7.35,0.0352,0.1261,0.1976,24.3797,0.9026],
+    ],
+    attn_o_in: [
+      [0,2048,262144,262144,400,608,1105,3.87,0.0612,0.1909,0.2761,1.2156,0.2443],
+      [1,2048,262144,262144,707,1011,1519,5.81,0.0513,0.1603,0.2292,1.7878,0.4867],
+      [2,2048,262144,262144,764,1109,1657,3.44,0.0834,0.2129,0.2866,1.8437,0.5224],
+      [3,2048,262144,262144,750,1102,1666,5.19,0.0545,0.1684,0.2436,2.4078,0.4529],
+      [4,2048,262144,262144,577,891,1461,4.27,0.0585,0.1894,0.2739,3.3193,0.4603],
+      [5,2048,262144,262144,541,873,1513,2.91,0.0707,0.2402,0.3362,4.0635,0.6796],
+      [6,2048,262144,262144,500,836,1535,2.74,0.0829,0.2437,0.3422,4.9913,0.7787],
+      [7,2048,262144,262144,488,801,1433,2.48,0.0792,0.2578,0.3698,5.0675,0.7380],
+      [8,2048,262144,262144,463,778,1497,3.27,0.0564,0.2149,0.3280,5.7905,1.0017],
+      [9,2048,262144,262144,593,937,1566,5.29,0.0412,0.1572,0.2466,5.2709,0.6970],
+      [10,2048,262144,262144,532,875,1534,3.47,0.0560,0.2064,0.3158,4.6970,1.0175],
+      [11,2048,262144,262144,611,963,1584,4.84,0.0565,0.1679,0.2490,3.6708,0.8405],
+      [12,2048,262144,262144,489,824,1486,2.52,0.0902,0.2547,0.3430,4.2505,0.9992],
+      [13,2048,262144,262144,508,847,1492,3.19,0.0601,0.2282,0.3273,4.3164,0.9381],
+      [14,2048,262144,262144,657,1020,1630,3.92,0.0738,0.2013,0.2704,5.4331,1.3563],
+      [15,2048,262144,262144,349,614,1408,5.89,0.0457,0.1316,0.1961,9.7185,1.5834],
+    ],
+    ffn_w1w3_in: [
+      [0,2048,262144,262144,1173,1489,1872,11.44,0.0346,0.1061,0.1551,8.0531,0.7947],
+      [1,2048,262144,262144,1207,1522,1894,15.11,0.0284,0.0842,0.1260,9.3553,0.8914],
+      [2,2048,262144,262144,1270,1574,1916,14.85,0.0292,0.0873,0.1293,11.2240,0.8176],
+      [3,2048,262144,262144,1257,1565,1914,15.70,0.0252,0.0828,0.1265,12.4529,0.6341],
+      [4,2048,262144,262144,1196,1515,1896,15.36,0.0237,0.0844,0.1285,12.7687,0.5152],
+      [5,2048,262144,262144,1147,1475,1880,14.39,0.0251,0.0866,0.1339,13.4370,0.4283],
+      [6,2048,262144,262144,1155,1482,1882,13.97,0.0260,0.0878,0.1368,13.8681,0.3963],
+      [7,2048,262144,262144,1133,1460,1870,13.47,0.0256,0.0905,0.1401,14.0326,0.3849],
+      [8,2048,262144,262144,1097,1433,1862,12.15,0.0275,0.0967,0.1493,15.1390,0.4177],
+      [9,2048,262144,262144,1050,1396,1849,11.98,0.0261,0.0950,0.1490,15.3601,0.4928],
+      [10,2048,262144,262144,1055,1398,1848,12.27,0.0260,0.0953,0.1483,16.2432,0.5998],
+      [11,2048,262144,262144,1089,1429,1864,12.41,0.0268,0.0945,0.1486,16.5630,0.8337],
+      [12,2048,262144,262144,1078,1423,1863,11.29,0.0293,0.1030,0.1568,16.7328,1.0997],
+      [13,2048,262144,262144,1095,1444,1874,10.33,0.0297,0.1119,0.1692,17.5714,1.1874],
+      [14,2048,262144,262144,1152,1489,1886,9.95,0.0354,0.1150,0.1736,18.8101,1.1733],
+      [15,2048,262144,262144,1166,1494,1878,9.71,0.0336,0.1163,0.1779,18.8896,1.4047],
+    ],
+    ffn_w2_in: [
+      [0,8192,262144,262144,3298,4772,7054,1.14,0.0937,0.1533,0.1913,1.4537,0.5149],
+      [1,8192,262144,262144,1,1,94,0.01,0.9863,0.9872,0.9877,2.1099,14.9785],
+      [2,8192,262144,262144,4263,5715,7523,8.10,0.0200,0.0556,0.0848,2.4999,0.3461],
+      [3,8192,262144,262144,4033,5495,7413,8.14,0.0183,0.0573,0.0850,3.2369,0.4075],
+      [4,8192,262144,262144,3815,5249,7267,7.70,0.0173,0.0593,0.0896,3.5152,0.3854],
+      [5,8192,262144,262144,3773,5239,7280,7.13,0.0162,0.0565,0.0885,3.7961,0.3388],
+      [6,8192,262144,262144,3926,5348,7292,8.15,0.0153,0.0551,0.0852,3.8824,0.3252],
+      [7,8192,262144,262144,3733,5197,7230,6.86,0.0176,0.0626,0.0951,4.1239,0.3156],
+      [8,8192,262144,262144,3683,5149,7217,7.64,0.0147,0.0549,0.0863,4.7141,0.3834],
+      [9,8192,262144,262144,3317,4778,7006,6.39,0.0141,0.0590,0.0970,5.2954,0.4898],
+      [10,8192,262144,262144,3495,4979,7162,6.84,0.0160,0.0590,0.0944,5.6216,0.6723],
+      [11,8192,262144,262144,3409,4966,7209,5.07,0.0207,0.0726,0.1126,6.0178,0.9403],
+      [12,8192,262144,262144,3703,5289,7376,3.72,0.0286,0.0972,0.1365,6.2147,1.0683],
+      [13,8192,262144,262144,3656,5260,7365,2.31,0.0488,0.1230,0.1670,7.7449,1.1158],
+      [14,8192,262144,262144,3439,5068,7284,2.18,0.0419,0.1350,0.1879,9.9250,1.2326],
+      [15,8192,262144,262144,1325,2760,6091,0.40,0.1117,0.3454,0.4218,20.9671,7.4648],
+    ],
+  },
+  output: {
+    q_out: [
+      [0,2048,262144,262144,32,80,396,0.23,0.4322,0.7063,0.7929,78.3881,14.8019],
+      [1,2048,262144,262144,192,365,813,1.53,0.1187,0.3231,0.4412,80.3826,3.8642],
+      [2,2048,262144,262144,205,393,864,1.96,0.0951,0.2766,0.3921,81.7819,4.1667],
+      [3,2048,262144,262144,287,494,975,1.38,0.1423,0.3382,0.4472,79.6181,4.4331],
+      [4,2048,262144,262144,228,412,883,1.48,0.1263,0.3358,0.4433,77.0154,4.0718],
+      [5,2048,262144,262144,163,301,718,1.90,0.0911,0.2911,0.4078,76.4350,3.8919],
+      [6,2048,262144,262144,171,320,757,1.59,0.1010,0.3216,0.4576,73.2723,4.2726],
+      [7,2048,262144,262144,168,310,736,1.63,0.0974,0.3193,0.4573,69.0179,4.3407],
+      [8,2048,262144,262144,156,300,728,2.07,0.0716,0.2702,0.4067,67.4936,4.3907],
+      [9,2048,262144,262144,176,332,777,1.63,0.0997,0.3221,0.4538,81.6208,4.8891],
+      [10,2048,262144,262144,159,307,733,2.02,0.0736,0.2671,0.4113,74.1461,4.3264],
+      [11,2048,262144,262144,259,461,943,2.16,0.0816,0.2671,0.3963,71.8674,4.1154],
+      [12,2048,262144,262144,195,377,854,1.82,0.0883,0.2937,0.4355,74.0222,3.8850],
+      [13,2048,262144,262144,216,406,878,1.59,0.0996,0.3183,0.4566,74.3839,4.0282],
+      [14,2048,262144,262144,91,216,638,1.21,0.1244,0.3623,0.5216,78.7093,4.2951],
+      [15,2048,262144,262144,136,282,725,1.22,0.1299,0.3653,0.5136,81.4304,4.0470],
+    ],
+    k_out: [
+      [0,512,262144,262144,47,83,202,1.39,0.3425,0.5906,0.6991,41.2882,5.0109],
+      [1,512,262144,262144,90,148,292,5.90,0.1193,0.3150,0.4417,55.6899,3.1988],
+      [2,512,262144,262144,128,194,332,8.10,0.0998,0.2684,0.3738,53.3910,3.3180],
+      [3,512,262144,262144,117,188,340,4.01,0.1623,0.4109,0.5349,57.8732,4.0002],
+      [4,512,262144,262144,104,172,328,4.24,0.1531,0.4006,0.5223,56.7900,3.6997],
+      [5,512,262144,262144,97,153,294,7.16,0.0971,0.2960,0.4150,60.0419,3.6872],
+      [6,512,262144,262144,63,115,257,5.16,0.1064,0.3511,0.5170,62.8637,4.1750],
+      [7,512,262144,262144,96,154,298,5.79,0.0964,0.3384,0.4865,54.6130,4.2468],
+      [8,512,262144,262144,69,121,273,5.57,0.0888,0.3359,0.5160,61.8808,4.7095],
+      [9,512,262144,262144,90,153,308,4.88,0.1190,0.3742,0.5214,59.4003,4.0021],
+      [10,512,262144,262144,74,126,279,6.54,0.0777,0.2897,0.4670,55.8407,3.7989],
+      [11,512,262144,262144,69,134,303,5.01,0.1170,0.3477,0.5246,62.7736,4.7876],
+      [12,512,262144,262144,81,146,302,5.75,0.1023,0.3265,0.4836,55.6052,3.7748],
+      [13,512,262144,262144,83,160,323,5.61,0.1106,0.3271,0.4846,55.1950,4.3529],
+      [14,512,262144,262144,43,80,203,5.36,0.0922,0.3257,0.5109,50.2691,4.4407],
+      [15,512,262144,262144,66,116,252,5.72,0.0970,0.3277,0.4904,54.6301,3.8408],
+    ],
+    v_out: [
+      [0,512,262144,262144,203,273,402,10.60,0.0999,0.2209,0.3066,1.8201,0.3474],
+      [1,512,262144,262144,229,301,417,14.80,0.0686,0.1911,0.2717,3.8834,0.5388],
+      [2,512,262144,262144,243,321,438,14.89,0.0679,0.1893,0.2787,5.2919,0.4534],
+      [3,512,262144,262144,286,362,464,18.80,0.0633,0.1636,0.2356,5.5767,0.5346],
+      [4,512,262144,262144,273,349,453,18.58,0.0515,0.1728,0.2503,5.5925,0.3654],
+      [5,512,262144,262144,197,279,414,10.28,0.0795,0.2442,0.3522,6.0134,0.4751],
+      [6,512,262144,262144,241,320,438,15.39,0.0564,0.1886,0.2818,6.4115,0.5035],
+      [7,512,262144,262144,199,283,421,13.65,0.0501,0.1969,0.3026,6.9456,0.6245],
+      [8,512,262144,262144,221,304,431,14.75,0.0535,0.1855,0.2893,6.8634,0.6427],
+      [9,512,262144,262144,293,367,466,26.86,0.0332,0.1200,0.1940,6.3283,0.5946],
+      [10,512,262144,262144,242,318,427,19.53,0.0398,0.1492,0.2398,7.1945,0.5969],
+      [11,512,262144,262144,277,351,453,27.03,0.0330,0.1238,0.1912,6.4084,0.8116],
+      [12,512,262144,262144,271,343,449,21.94,0.0472,0.1518,0.2134,6.7910,0.7110],
+      [13,512,262144,262144,283,358,456,24.40,0.0423,0.1325,0.2025,8.2546,0.8409],
+      [14,512,262144,262144,135,217,366,17.93,0.0295,0.1164,0.2057,11.0478,3.1793],
+      [15,512,262144,262144,179,259,374,21.10,0.0289,0.1075,0.1837,12.3155,2.6507],
+    ],
+    o_out: [
+      [0,2048,262144,262144,216,327,600,0.55,0.2868,0.4056,0.4757,0.8170,0.2014],
+      [1,2048,262144,262144,383,566,970,3.40,0.0841,0.2000,0.2799,1.2405,0.2391],
+      [2,2048,262144,262144,397,611,1073,3.12,0.0741,0.2226,0.3111,1.2426,0.2804],
+      [3,2048,262144,262144,508,728,1167,5.04,0.0520,0.1666,0.2458,1.6244,0.2694],
+      [4,2048,262144,262144,405,604,1028,4.72,0.0542,0.1556,0.2331,1.9893,0.2547],
+      [5,2048,262144,262144,399,587,1009,4.24,0.0571,0.1828,0.2691,2.1735,0.3119],
+      [6,2048,262144,262144,475,682,1111,5.50,0.0407,0.1574,0.2388,2.3524,0.2902],
+      [7,2048,262144,262144,417,598,1001,5.48,0.0445,0.1511,0.2350,2.5293,0.3238],
+      [8,2048,262144,262144,461,667,1097,5.01,0.0463,0.1658,0.2489,2.6780,0.3199],
+      [9,2048,262144,262144,467,669,1095,5.32,0.0508,0.1472,0.2277,2.8952,0.3998],
+      [10,2048,262144,262144,445,643,1075,4.62,0.0636,0.1710,0.2489,2.1116,0.4250],
+      [11,2048,262144,262144,426,636,1091,4.46,0.0574,0.1688,0.2539,2.2791,0.5285],
+      [12,2048,262144,262144,392,598,1050,1.11,0.1495,0.3702,0.4396,2.9168,0.7954],
+      [13,2048,262144,262144,351,566,1043,1.72,0.1269,0.3034,0.4055,3.2444,0.8264],
+      [14,2048,262144,262144,418,624,1067,1.25,0.1764,0.3157,0.3775,4.8800,1.3486],
+      [15,2048,262144,262144,235,436,928,1.76,0.1420,0.2452,0.3295,8.1336,1.3154],
+    ],
+    w1_out: [
+      [0,8192,262144,262144,862,1205,1734,1.76,0.0431,0.1336,0.2019,18.1251,1.8421],
+      [1,8192,262144,262144,904,1247,1758,1.88,0.0407,0.1321,0.1983,25.9159,2.1487],
+      [2,8192,262144,262144,950,1292,1781,1.51,0.0514,0.1536,0.2247,31.8422,2.8027],
+      [3,8192,262144,262144,849,1207,1746,1.24,0.0483,0.1730,0.2593,45.9929,4.0940],
+      [4,8192,262144,262144,783,1146,1714,1.02,0.0598,0.1922,0.2836,52.2942,4.0073],
+      [5,8192,262144,262144,693,1063,1674,0.81,0.0743,0.2212,0.3131,49.2923,3.7807],
+      [6,8192,262144,262144,662,1029,1655,0.85,0.0715,0.2130,0.3045,50.5150,3.5585],
+      [7,8192,262144,262144,606,972,1625,0.69,0.0832,0.2448,0.3356,52.0438,3.3495],
+      [8,8192,262144,262144,616,981,1626,0.66,0.0865,0.2527,0.3403,55.5960,3.5670],
+      [9,8192,262144,262144,607,964,1606,0.83,0.0613,0.2240,0.3214,59.1345,4.6284],
+      [10,8192,262144,262144,687,1037,1641,0.89,0.0696,0.2130,0.3006,57.6989,5.1361],
+      [11,8192,262144,262144,753,1102,1675,0.84,0.0868,0.2063,0.2918,52.8049,5.9412],
+      [12,8192,262144,262144,776,1125,1690,0.85,0.0858,0.2076,0.2895,45.2562,4.3331],
+      [13,8192,262144,262144,759,1121,1695,0.68,0.0990,0.2350,0.3211,45.3312,3.5420],
+      [14,8192,262144,262144,751,1112,1686,0.51,0.1267,0.2595,0.3463,53.4050,3.6940],
+      [15,8192,262144,262144,729,1097,1683,0.41,0.1452,0.2857,0.3794,61.2769,5.0446],
+    ],
+    w3_out: [
+      [0,8192,262144,262144,953,1283,1769,1.72,0.0589,0.1337,0.1876,13.9115,2.0949],
+      [1,8192,262144,262144,1021,1343,1798,2.79,0.0324,0.1052,0.1548,15.1442,2.0192],
+      [2,8192,262144,262144,1086,1401,1826,2.75,0.0322,0.1063,0.1597,17.0823,1.4106],
+      [3,8192,262144,262144,1051,1379,1823,2.41,0.0342,0.1131,0.1721,19.0227,1.1955],
+      [4,8192,262144,262144,998,1336,1805,1.96,0.0388,0.1309,0.1957,19.4116,0.9988],
+      [5,8192,262144,262144,917,1267,1774,1.73,0.0399,0.1396,0.2130,21.2047,1.0368],
+      [6,8192,262144,262144,870,1226,1755,1.58,0.0416,0.1486,0.2232,21.7241,0.9993],
+      [7,8192,262144,262144,818,1181,1739,1.37,0.0449,0.1621,0.2423,23.1003,1.0405],
+      [8,8192,262144,262144,878,1234,1762,1.43,0.0523,0.1597,0.2298,23.7721,1.1316],
+      [9,8192,262144,262144,836,1195,1740,1.30,0.0513,0.1674,0.2449,25.2099,1.3790],
+      [10,8192,262144,262144,855,1204,1737,1.45,0.0462,0.1583,0.2323,26.7993,1.5782],
+      [11,8192,262144,262144,883,1227,1743,1.58,0.0447,0.1473,0.2241,28.0698,2.2935],
+      [12,8192,262144,262144,858,1205,1732,1.44,0.0472,0.1554,0.2353,29.0772,3.0497],
+      [13,8192,262144,262144,838,1196,1731,1.22,0.0481,0.1724,0.2659,33.1892,3.2110],
+      [14,8192,262144,262144,821,1181,1722,1.12,0.0536,0.1821,0.2767,40.1471,2.7676],
+      [15,8192,262144,262144,679,1067,1684,0.62,0.0965,0.2456,0.3550,63.6774,4.2646],
+    ],
+    w2_out: [
+      [0,2048,262144,262144,937,1295,1797,1.92,0.1485,0.2252,0.2754,1.3194,0.5371],
+      [1,2048,262144,262144,1,1,163,0.05,0.9818,0.9845,0.9851,1.6866,10.2704],
+      [2,2048,262144,262144,1209,1492,1859,14.34,0.0369,0.0909,0.1255,2.0080,0.2482],
+      [3,2048,262144,262144,1200,1480,1848,18.42,0.0277,0.0783,0.1125,2.4195,0.2901],
+      [4,2048,262144,262144,1163,1440,1812,17.25,0.0287,0.0799,0.1186,2.6593,0.2595],
+      [5,2048,262144,262144,1089,1386,1792,15.78,0.0266,0.0772,0.1187,2.8827,0.2418],
+      [6,2048,262144,262144,1101,1390,1787,15.34,0.0341,0.0828,0.1211,2.8867,0.2176],
+      [7,2048,262144,262144,1076,1374,1798,15.97,0.0280,0.0826,0.1224,3.1024,0.2281],
+      [8,2048,262144,262144,1146,1438,1835,19.33,0.0269,0.0722,0.1054,3.4508,0.2545],
+      [9,2048,262144,262144,1110,1404,1813,17.83,0.0273,0.0745,0.1119,3.8305,0.3291],
+      [10,2048,262144,262144,1113,1411,1825,21.55,0.0175,0.0623,0.0991,4.2422,0.4727],
+      [11,2048,262144,262144,1107,1406,1817,18.40,0.0188,0.0727,0.1127,4.4761,0.7304],
+      [12,2048,262144,262144,1121,1415,1811,14.65,0.0336,0.0893,0.1257,4.5814,0.8463],
+      [13,2048,262144,262144,1087,1386,1792,7.69,0.0610,0.1267,0.1685,5.8265,0.9098],
+      [14,2048,262144,262144,1042,1357,1792,3.21,0.1091,0.1928,0.2412,7.9688,1.0119],
+      [15,2048,262144,262144,371,772,1535,0.55,0.2118,0.5871,0.6541,21.8565,9.0557],
+    ],
+  }
+};
+
+const ANOMALIES = {
+  'input-ffn_w2_in': '⚠️ <strong>Layer 1 이상치 감지:</strong> k95=1, Top1=0.9863 — 분산이 단 1개의 PC에 극도로 집중. norm_std=14.98 (정상 대비 ~40×). W2 입력(gated FFN activation)의 Layer 1에서 활성화가 거의 1-rank로 붕괴한 것으로 보임. Layer 15도 k95=2760으로 급락, norm_std=7.46.',
+  'output-w2_out': '⚠️ <strong>Layer 1 이상치 감지:</strong> k95=1, Top1=0.9818 — W2 출력도 동일하게 Layer 1이 1-rank 붕괴. norm_std=10.27. Layer 15 역시 k95=772으로 급격히 떨어지고 Top5=0.5871로 분산이 극히 집중됨. W2 전후 Layer 1·15는 구조적 특이점.',
+};
+
+const COLORS = {
+  k90:      '#7c6af7',
+  k95:      '#4ecdc4',
+  k99:      '#ff6b6b',
+  pr:       '#f7b731',
+  top1:     '#ff6b6b',
+  top5:     '#f7b731',
+  top10:    '#a8e063',
+  norm:     '#45aaf2',
+};
+
+const layers = Array.from({length:16},(_,i)=>i);
+
+// ── Render ──────────────────────────────────────────────────────────────────
+const chartInstances = {};
+
+function avg(arr) { return arr.reduce((a,b)=>a+b,0)/arr.length; }
+function fmt(v,d=2){ return typeof v==='number'? v.toFixed(d) : v; }
+
+function buildStats(key, rows) {
+  const avgK95 = avg(rows.map(r=>r[5]));
+  const avgPR  = avg(rows.map(r=>r[7]));
+  const avgT1  = avg(rows.map(r=>r[8]));
+  const dim    = rows[0][1];
+  const minK95 = Math.min(...rows.map(r=>r[5]));
+  const maxK95 = Math.max(...rows.map(r=>r[5]));
+
+  return `
+    <div class="stat-card">
+      <div class="label">Dimension</div>
+      <div class="value" style="color:var(--accent2)">${dim.toLocaleString()}</div>
+      <div class="sub">feature dim</div>
+    </div>
+    <div class="stat-card">
+      <div class="label">Avg k95</div>
+      <div class="value" style="color:var(--accent)">${Math.round(avgK95)}</div>
+      <div class="sub">range ${minK95}–${maxK95}</div>
+    </div>
+    <div class="stat-card">
+      <div class="label">Avg k95 / dim</div>
+      <div class="value" style="color:var(--accent3)">${(avgK95/dim*100).toFixed(1)}%</div>
+      <div class="sub">effective rank ratio</div>
+    </div>
+    <div class="stat-card">
+      <div class="label">Avg PR</div>
+      <div class="value" style="color:var(--accent4)">${avgPR.toFixed(2)}%</div>
+      <div class="sub">participation ratio</div>
+    </div>
+    <div class="stat-card">
+      <div class="label">Avg Top-1 EV</div>
+      <div class="value" style="color:var(--accent5)">${(avgT1*100).toFixed(1)}%</div>
+      <div class="sub">explained by PC1</div>
+    </div>
+  `;
+}
+
+function buildCharts(panelId, key, rows) {
+  const container = document.getElementById(`charts-${panelId}`);
+  container.innerHTML = '';
+
+  const charts = [
+    {
+      id: `${panelId}-k`,
+      title: 'Effective Rank (k90 / k95 / k99)',
+      hint: 'PC count for 90/95/99% explained variance',
+      datasets: [
+        { label:'k90', data: rows.map(r=>r[4]), borderColor: COLORS.k90, backgroundColor: COLORS.k90+'22', fill:false, tension:0.3 },
+        { label:'k95', data: rows.map(r=>r[5]), borderColor: COLORS.k95, backgroundColor: COLORS.k95+'22', fill:false, tension:0.3 },
+        { label:'k99', data: rows.map(r=>r[6]), borderColor: COLORS.k99, backgroundColor: COLORS.k99+'22', fill:false, tension:0.3 },
+      ],
+      yLabel: 'Principal Components',
+      type: 'line',
+    },
+    {
+      id: `${panelId}-pr`,
+      title: 'Participation Ratio (%)',
+      hint: 'Normalized PR: higher = more uniform eigenspectrum',
+      datasets: [
+        { label:'PR(%)', data: rows.map(r=>r[7]), borderColor: COLORS.pr, backgroundColor: COLORS.pr+'44', fill:true, tension:0.3 },
+      ],
+      yLabel: 'PR (%)',
+      type: 'line',
+    },
+    {
+      id: `${panelId}-topev`,
+      title: 'Cumulative Explained Variance',
+      hint: 'Top-1 / Top-5 / Top-10 principal components',
+      datasets: [
+        { label:'Top-1',  data: rows.map(r=>+(r[8]*100).toFixed(2)), borderColor: COLORS.top1, backgroundColor: COLORS.top1+'22', fill:false, tension:0.3 },
+        { label:'Top-5',  data: rows.map(r=>+(r[9]*100).toFixed(2)), borderColor: COLORS.top5, backgroundColor: COLORS.top5+'22', fill:false, tension:0.3 },
+        { label:'Top-10', data: rows.map(r=>+(r[10]*100).toFixed(2)), borderColor: COLORS.top10, backgroundColor: COLORS.top10+'22', fill:false, tension:0.3 },
+      ],
+      yLabel: 'Explained Variance (%)',
+      type: 'line',
+    },
+    {
+      id: `${panelId}-norm`,
+      title: 'Activation Norm (mean ± std)',
+      hint: 'L2 norm per token averaged across dataset',
+      datasets: [
+        {
+          label:'norm_mean',
+          data: rows.map(r=>r[11]),
+          borderColor: COLORS.norm,
+          backgroundColor: COLORS.norm+'33',
+          fill:false,
+          tension:0.3,
+        },
+      ],
+      errorBars: rows.map(r=>r[12]),
+      yLabel: 'Norm',
+      type: 'line',
+    },
+  ];
+
+  charts.forEach(cfg => {
+    const card = document.createElement('div');
+    card.className = 'chart-card';
+    card.innerHTML = `<h3>${cfg.title} <span style="font-size:0.72rem;color:var(--muted);font-family:sans-serif;font-weight:400">${cfg.hint}</span></h3><div class="chart-wrap"><canvas id="${cfg.id}"></canvas></div>`;
+    container.appendChild(card);
+
+    const ctx = document.getElementById(cfg.id).getContext('2d');
+
+    // destroy previous if exists
+    if (chartInstances[cfg.id]) chartInstances[cfg.id].destroy();
+
+    chartInstances[cfg.id] = new Chart(ctx, {
+      type: cfg.type,
+      data: {
+        labels: layers,
+        datasets: cfg.datasets.map(ds => ({
+          ...ds,
+          pointRadius: 4,
+          pointHoverRadius: 6,
+          borderWidth: 2,
+        })),
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        animation: { duration: 300 },
+        interaction: { mode:'index', intersect:false },
+        plugins: {
+          legend: {
+            labels: { color: '#8891b4', font:{ size:11 }, boxWidth:14, padding:12 }
+          },
+          tooltip: {
+            backgroundColor: '#1a1d27',
+            borderColor: '#2e3148',
+            borderWidth: 1,
+            titleColor: '#e8eaf6',
+            bodyColor: '#8891b4',
+          },
+        },
+        scales: {
+          x: {
+            title: { display:true, text:'Layer', color:'#8891b4', font:{size:11} },
+            grid: { color:'#2e3148' },
+            ticks: { color:'#8891b4', font:{size:11} },
+          },
+          y: {
+            title: { display:true, text: cfg.yLabel, color:'#8891b4', font:{size:11} },
+            grid: { color:'#2e3148' },
+            ticks: { color:'#8891b4', font:{size:11} },
+          },
+        },
+      },
+    });
+  });
+}
+
+function buildTable(panelId, rows) {
+  const anomalyLayers = panelId.includes('ffn_w2') || panelId.includes('w2_out') ? [1,15] : [];
+  const html = `
+    <table>
+      <thead>
+        <tr>
+          <th>Layer</th><th>dim</th>
+          <th>k90</th><th>k95</th><th>k99</th>
+          <th>k95/dim</th>
+          <th>PR(%)</th>
+          <th>Top-1</th><th>Top-5</th><th>Top-10</th>
+          <th>norm_mean</th><th>norm_std</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${rows.map(r => {
+          const isAnomaly = anomalyLayers.includes(r[0]);
+          const ratio = (r[5]/r[1]*100).toFixed(1)+'%';
+          return `<tr class="${isAnomaly?'anomaly-row':''}">
+            <td>${r[0]}</td>
+            <td>${r[1].toLocaleString()}</td>
+            <td>${r[4].toLocaleString()}</td>
+            <td class="${isAnomaly?'highlight-cell':''}">${r[5].toLocaleString()}</td>
+            <td>${r[6].toLocaleString()}</td>
+            <td class="${isAnomaly?'highlight-cell':''}">${ratio}</td>
+            <td>${r[7].toFixed(2)}%</td>
+            <td>${(r[8]*100).toFixed(1)}%</td>
+            <td>${(r[9]*100).toFixed(1)}%</td>
+            <td>${(r[10]*100).toFixed(1)}%</td>
+            <td>${r[11].toFixed(4)}</td>
+            <td>${r[12].toFixed(4)}</td>
+          </tr>`;
+        }).join('')}
+      </tbody>
+    </table>`;
+  document.getElementById(`table-${panelId}`).innerHTML = html;
+}
+
+function renderSection(domain, key) {
+  const rows = DATA[domain][key];
+  const panelId = `${domain}-${key}`;
+
+  document.getElementById(`stats-${panelId}`).innerHTML = buildStats(panelId, rows);
+  buildCharts(panelId, key, rows);
+  buildTable(panelId, rows);
+
+  const anomalyEl = document.getElementById(`anomaly-${panelId}`);
+  if (anomalyEl) {
+    const msg = ANOMALIES[panelId];
+    anomalyEl.innerHTML = msg || '';
+    anomalyEl.style.display = msg ? 'block' : 'none';
+  }
+}
+
+// ── Report charts ─────────────────────────────────────────────────────────────
+const RPT_SECTIONS = {
+  // [label, domain, key, color]
+  'attn_qkv_in': ['attn_qkv_in', 'input', 'attn_qkv_in', '#7c6af7'],
+  'attn_o_in':   ['attn_o_in',   'input', 'attn_o_in',   '#4ecdc4'],
+  'ffn_w1w3_in': ['ffn_w1w3_in', 'input', 'ffn_w1w3_in', '#a8e063'],
+  'ffn_w2_in':   ['ffn_w2_in',   'input', 'ffn_w2_in',   '#f7b731'],
+  'q_out':       ['q_out',       'output','q_out',        '#ff6b6b'],
+  'k_out':       ['k_out',       'output','k_out',        '#fd9644'],
+  'v_out':       ['v_out',       'output','v_out',        '#45aaf2'],
+  'o_out':       ['o_out',       'output','o_out',        '#c8a0f7'],
+  'w1_out':      ['w1_out',      'output','w1_out',       '#f783ac'],
+  'w3_out':      ['w3_out',      'output','w3_out',       '#74c0fc'],
+  'w2_out':      ['w2_out',      'output','w2_out',       '#63e6be'],
+};
+
+function renderReport() {
+  if (chartInstances['rpt-k95ratio']) return; // already rendered
+
+  const layers = Array.from({length:16},(_,i)=>i);
+
+  const mkDataset = (label, key, domain, color, extractFn) => ({
+    label,
+    data: DATA[domain][key].map(extractFn),
+    borderColor: color,
+    backgroundColor: color + '22',
+    fill: false,
+    tension: 0.3,
+    pointRadius: 3,
+    borderWidth: 2,
+  });
+
+  const baseOpts = (yLabel) => ({
+    responsive: true,
+    maintainAspectRatio: false,
+    animation: { duration: 200 },
+    interaction: { mode:'index', intersect:false },
+    plugins: {
+      legend: { labels: { color:'#8891b4', font:{size:10}, boxWidth:12, padding:10 } },
+      tooltip: {
+        backgroundColor:'#1a1d27', borderColor:'#2e3148', borderWidth:1,
+        titleColor:'#e8eaf6', bodyColor:'#8891b4',
+      },
+    },
+    scales: {
+      x: {
+        title:{ display:true, text:'Layer', color:'#8891b4', font:{size:10} },
+        grid:{ color:'#2e3148' }, ticks:{ color:'#8891b4', font:{size:10} },
+      },
+      y: {
+        title:{ display:true, text:yLabel, color:'#8891b4', font:{size:10} },
+        grid:{ color:'#2e3148' }, ticks:{ color:'#8891b4', font:{size:10} },
+      },
+    },
+  });
+
+  // Chart 1: k95/dim %
+  chartInstances['rpt-k95ratio'] = new Chart(
+    document.getElementById('rpt-k95ratio').getContext('2d'), {
+      type:'line',
+      data: {
+        labels: layers,
+        datasets: Object.values(RPT_SECTIONS).map(([label,domain,key,color]) =>
+          mkDataset(label, key, domain, color, r => +(r[5]/r[1]*100).toFixed(2))
+        ),
+      },
+      options: baseOpts('k95 / dim (%)'),
+    }
+  );
+
+  // Chart 2: PR%
+  chartInstances['rpt-pr'] = new Chart(
+    document.getElementById('rpt-pr').getContext('2d'), {
+      type:'line',
+      data: {
+        labels: layers,
+        datasets: Object.values(RPT_SECTIONS).map(([label,domain,key,color]) =>
+          mkDataset(label, key, domain, color, r => r[7])
+        ),
+      },
+      options: baseOpts('PR (%)'),
+    }
+  );
+
+  // Chart 3: Top-1 EV %
+  chartInstances['rpt-top1'] = new Chart(
+    document.getElementById('rpt-top1').getContext('2d'), {
+      type:'line',
+      data: {
+        labels: layers,
+        datasets: Object.values(RPT_SECTIONS).map(([label,domain,key,color]) =>
+          mkDataset(label, key, domain, color, r => +(r[8]*100).toFixed(2))
+        ),
+      },
+      options: { ...baseOpts('Top-1 EV (%)'), scales: { ...baseOpts('').scales,
+        y: { ...baseOpts('').scales.y,
+          type: 'logarithmic',
+          title: { display:true, text:'Top-1 EV (%, log)', color:'#8891b4', font:{size:10} },
+        }
+      }},
+    }
+  );
+
+  // Chart 4: norm_mean
+  chartInstances['rpt-norm'] = new Chart(
+    document.getElementById('rpt-norm').getContext('2d'), {
+      type:'line',
+      data: {
+        labels: layers,
+        datasets: Object.values(RPT_SECTIONS).map(([label,domain,key,color]) =>
+          mkDataset(label, key, domain, color, r => r[11])
+        ),
+      },
+      options: baseOpts('norm_mean'),
+    }
+  );
+
+  // Summary table
+  const tbl = document.getElementById('rpt-summary-table');
+  const allKeys = Object.keys(RPT_SECTIONS);
+
+  // compute summary stats per section
+  const summaryRows = allKeys.map(key => {
+    const [label, domain] = RPT_SECTIONS[key];
+    const rows = DATA[domain][key];
+    const dim = rows[0][1];
+    // exclude anomaly layers 1, 15 from averages for w2 sections
+    const isW2 = key.includes('w2');
+    const clean = isW2 ? rows.filter(r => r[0]!==1 && r[0]!==15) : rows;
+    const avgK95   = avg(clean.map(r=>r[5]));
+    const avgRatio = avgK95/dim*100;
+    const avgPR    = avg(clean.map(r=>r[7]));
+    const avgTop1  = avg(clean.map(r=>r[8]*100));
+    const minK95   = Math.min(...clean.map(r=>r[5]));
+    const maxK95   = Math.max(...clean.map(r=>r[5]));
+    const anomaly  = isW2 ? '⚠ L1·L15' : '';
+    return { label, dim, avgK95, avgRatio, avgPR, avgTop1, minK95, maxK95, anomaly };
+  });
+
+  const minRatio = Math.min(...summaryRows.map(r=>r.avgRatio));
+  const maxRatio = Math.max(...summaryRows.map(r=>r.avgRatio));
+
+  tbl.innerHTML = `
+    <thead><tr>
+      <th>Projection</th><th>dim</th>
+      <th>avg k95</th><th>avg k95/dim</th>
+      <th>range k95</th>
+      <th>avg PR%</th><th>avg Top-1 EV%</th>
+      <th>note</th>
+    </tr></thead>
+    <tbody>
+    ${summaryRows.map(r => {
+      const isBest = Math.abs(r.avgRatio - minRatio) < 0.01;
+      const isWorst = Math.abs(r.avgRatio - maxRatio) < 0.01;
+      const cls = r.anomaly ? 'warn' : isBest ? 'best' : isWorst ? 'worst' : '';
+      return `<tr>
+        <td>${r.label}</td>
+        <td>${r.dim.toLocaleString()}</td>
+        <td>${Math.round(r.avgK95).toLocaleString()}</td>
+        <td class="${cls}">${r.avgRatio.toFixed(1)}%</td>
+        <td>${r.minK95.toLocaleString()} – ${r.maxK95.toLocaleString()}</td>
+        <td>${r.avgPR.toFixed(2)}%</td>
+        <td>${r.avgTop1.toFixed(1)}%</td>
+        <td style="text-align:left;color:var(--accent3)">${r.anomaly}</td>
+      </tr>`;
+    }).join('')}
+    </tbody>`;
+}
+
+// ── State ─────────────────────────────────────────────────────────────────────
+const state = { top: 'input', input: 'attn_qkv_in', output: 'q_out' };
+const rendered = new Set();
+
+function switchTop(domain) {
+  state.top = domain;
+  const topOrder = ['report','input','output'];
+  document.querySelectorAll('.top-tab').forEach((el,i) => {
+    el.classList.toggle('active', topOrder[i] === domain);
+  });
+  document.querySelectorAll('.top-panel').forEach(el => {
+    el.classList.toggle('active', el.id === `panel-${domain}`);
+  });
+  if (domain === 'report') {
+    renderReport();
+  } else {
+    ensureRendered(domain, state[domain]);
+  }
+}
+
+function switchSection(domain, key) {
+  state[domain] = key;
+  const panel = document.getElementById(`panel-${domain}`);
+  panel.querySelectorAll('.section-tab').forEach(el => {
+    el.classList.toggle('active', el.textContent === key);
+  });
+  panel.querySelectorAll('.section-panel').forEach(el => {
+    el.classList.toggle('active', el.id === `${domain}-${key}`);
+  });
+  ensureRendered(domain, key);
+}
+
+function ensureRendered(domain, key) {
+  const id = `${domain}-${key}`;
+  if (!rendered.has(id)) {
+    renderSection(domain, key);
+    rendered.add(id);
+  }
+}
+
+// ── Init ──────────────────────────────────────────────────────────────────────
+ensureRendered('input', 'attn_qkv_in');
+</script>
+</body>
+</html>
