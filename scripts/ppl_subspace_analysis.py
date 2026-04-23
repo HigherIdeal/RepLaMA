@@ -23,10 +23,9 @@ import model.model as model_impl
 
 
 FIXED_SEED = 99
-TOKEN_CACHE_PATH = ROOT / ".cache" / "wikitext2_test_tokens.pt"
-DEFAULT_INPUT_REPORT_PATH = ROOT / "reports" / "analysis_input.md"
-DEFAULT_OUTPUT_REPORT_PATH = ROOT / "reports" / "analysis_output.md"
-DEFAULT_STATS_DIR = ROOT / "reports" / "analysis_stats"
+DEFAULT_CACHE_DIR = ROOT / ".cache" / "subspace_analysis"
+DEFAULT_REPORT_DIR = ROOT / "reports"
+DEFAULT_STATS_ROOT = ROOT / "reports" / "analysis_stats"
 
 INPUT_SITE_ORDER = [
     "attn_qkv_in",
@@ -289,6 +288,18 @@ class ExactCovCollector:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Exact streaming subspace analysis for layer inputs/outputs")
     parser.add_argument(
+        "--dataset",
+        choices=["wikitext2", "c4"],
+        default="wikitext2",
+        help="text source used to build the token pool for random windows.",
+    )
+    parser.add_argument(
+        "--c4-split",
+        type=str,
+        default="validation",
+        help="C4 split to use when --dataset c4 (for example: train, validation).",
+    )
+    parser.add_argument(
         "--ckpt-dir",
         default="/home/iclab/.llama/checkpoints/Llama3.2-1B-Instruct",
         help="checkpoint directory",
@@ -301,9 +312,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--seq-len", type=int, default=2048)
     parser.add_argument("--samples", type=int, default=128)
     parser.add_argument("--batch-size", type=int, default=4)
-    parser.add_argument("--stats-dir", type=str, default=str(DEFAULT_STATS_DIR))
-    parser.add_argument("--input-report-path", type=str, default=str(DEFAULT_INPUT_REPORT_PATH))
-    parser.add_argument("--output-report-path", type=str, default=str(DEFAULT_OUTPUT_REPORT_PATH))
+    parser.add_argument("--token-cache-path", type=str, default=None)
+    parser.add_argument("--stats-dir", type=str, default=None)
+    parser.add_argument("--input-report-path", type=str, default=None)
+    parser.add_argument("--output-report-path", type=str, default=None)
     parser.add_argument(
         "--layer-start",
         type=int,
@@ -333,26 +345,130 @@ def load_wikitext2_test_text() -> str:
     return "\n\n".join(texts)
 
 
-def load_or_build_token_cache(llama: Llama) -> Tuple[List[int], Dict[str, float | bool]]:
-    if TOKEN_CACHE_PATH.exists():
+def get_dataset_tag(dataset_name: str, c4_split: str) -> str:
+    if dataset_name == "wikitext2":
+        return "wikitext2_test"
+    if dataset_name == "c4":
+        return f"c4_{c4_split}"
+    raise ValueError(f"Unsupported dataset: {dataset_name}")
+
+
+def get_dataset_label(dataset_name: str, c4_split: str) -> str:
+    if dataset_name == "wikitext2":
+        return "wikitext-2-raw-v1 (test)"
+    if dataset_name == "c4":
+        return f"allenai/c4 (en/{c4_split}, shuffled stream, seed={FIXED_SEED})"
+    raise ValueError(f"Unsupported dataset: {dataset_name}")
+
+
+def resolve_token_cache_path(args: argparse.Namespace) -> Path:
+    if args.token_cache_path:
+        return Path(args.token_cache_path)
+    return DEFAULT_CACHE_DIR / f"{get_dataset_tag(args.dataset, args.c4_split)}_tokens.pt"
+
+
+def resolve_stats_dir(args: argparse.Namespace) -> Path:
+    if args.stats_dir:
+        return Path(args.stats_dir)
+    if args.dataset == "wikitext2":
+        return DEFAULT_STATS_ROOT
+    return DEFAULT_REPORT_DIR / args.dataset / "analysis_stats"
+
+
+def resolve_input_report_path(args: argparse.Namespace) -> Path:
+    if args.input_report_path:
+        return Path(args.input_report_path)
+    if args.dataset == "wikitext2":
+        return DEFAULT_REPORT_DIR / "analysis_input.md"
+    return DEFAULT_REPORT_DIR / args.dataset / "analysis_input.md"
+
+
+def resolve_output_report_path(args: argparse.Namespace) -> Path:
+    if args.output_report_path:
+        return Path(args.output_report_path)
+    if args.dataset == "wikitext2":
+        return DEFAULT_REPORT_DIR / "analysis_output.md"
+    return DEFAULT_REPORT_DIR / args.dataset / "analysis_output.md"
+
+
+def load_or_build_token_cache(
+    llama: Llama,
+    dataset_name: str,
+    c4_split: str,
+    seq_len: int,
+    samples: int,
+    seed: int,
+    cache_path: Path,
+) -> Tuple[List[int], Dict[str, float | bool | int | str]]:
+    if cache_path.exists():
         t0 = time.perf_counter()
-        payload = torch.load(TOKEN_CACHE_PATH, map_location="cpu")
+        payload = torch.load(cache_path, map_location="cpu")
         return payload["token_ids"], {"cache_hit": True, "cache_load_sec": time.perf_counter() - t0}
 
-    t0 = time.perf_counter()
-    text = load_wikitext2_test_text()
-    tokenize_t0 = time.perf_counter()
-    token_ids = llama.tokenizer.encode(text, bos=True, eos=True)
-    tokenize_sec = time.perf_counter() - tokenize_t0
-    elapsed = time.perf_counter() - t0
+    if dataset_name == "wikitext2":
+        t0 = time.perf_counter()
+        text = load_wikitext2_test_text()
+        tokenize_t0 = time.perf_counter()
+        token_ids = llama.tokenizer.encode(text, bos=True, eos=True)
+        tokenize_sec = time.perf_counter() - tokenize_t0
+        elapsed = time.perf_counter() - t0
+        payload = {"token_ids": token_ids, "dataset": dataset_name}
+        stats: Dict[str, float | bool | int | str] = {
+            "cache_hit": False,
+            "load_plus_tokenize_sec": elapsed,
+            "tokenize_sec": tokenize_sec,
+        }
+    elif dataset_name == "c4":
+        target_token_count = max(seq_len + 1, samples * (seq_len + 1))
+        t0 = time.perf_counter()
+        dataset = load_dataset("allenai/c4", "en", split=c4_split, streaming=True)
+        dataset = dataset.shuffle(seed=seed, buffer_size=10_000)
+        dataset_load_sec = time.perf_counter() - t0
 
-    TOKEN_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    torch.save({"token_ids": token_ids}, TOKEN_CACHE_PATH)
-    return token_ids, {
-        "cache_hit": False,
-        "load_plus_tokenize_sec": elapsed,
-        "tokenize_sec": tokenize_sec,
-    }
+        tokenize_sec = 0.0
+        token_ids: List[int] = []
+        docs_used = 0
+        for row in dataset:
+            text = row["text"].strip()
+            if not text:
+                continue
+            doc_t0 = time.perf_counter()
+            encoded = llama.tokenizer.encode(text, bos=(docs_used == 0), eos=True)
+            tokenize_sec += time.perf_counter() - doc_t0
+            if not encoded:
+                continue
+            token_ids.extend(encoded)
+            docs_used += 1
+            if len(token_ids) >= target_token_count:
+                break
+        elapsed = time.perf_counter() - t0
+        if len(token_ids) < seq_len + 1:
+            raise RuntimeError(
+                f"C4 token pool too small after sampling: {len(token_ids)} < {seq_len + 1}."
+            )
+        payload = {
+            "token_ids": token_ids,
+            "dataset": dataset_name,
+            "c4_split": c4_split,
+            "docs_used": docs_used,
+            "target_token_count": target_token_count,
+            "seed": seed,
+        }
+        stats = {
+            "cache_hit": False,
+            "load_plus_tokenize_sec": elapsed,
+            "dataset_load_sec": dataset_load_sec,
+            "tokenize_sec": tokenize_sec,
+            "docs_used": docs_used,
+            "target_token_count": target_token_count,
+            "token_pool_tokens": len(token_ids),
+        }
+    else:
+        raise ValueError(f"Unsupported dataset: {dataset_name}")
+
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save(payload, cache_path)
+    return token_ids, stats
 
 
 def get_sample_starts(token_ids: List[int], seq_len: int, samples: int, seed: int) -> List[int]:
@@ -551,6 +667,7 @@ def render_markdown(
     description_lines: Sequence[str],
     results: List[SubspaceResult],
     report_path: Path,
+    dataset_label: str,
     seq_len: int,
     samples: int,
     elapsed_sec: float,
@@ -567,7 +684,7 @@ def render_markdown(
     lines: List[str] = []
     lines.append(f"# {title}")
     lines.append("")
-    lines.append("- Dataset: `wikitext-2-raw-v1 (test)`")
+    lines.append(f"- Dataset: `{dataset_label}`")
     lines.append(f"- Sequence length: `{seq_len}`")
     lines.append(f"- Sample count: `{samples}`")
     lines.append(f"- Layer range: `{layer_start}..{layer_end}`")
@@ -624,15 +741,36 @@ def main() -> None:
     if layer_start > layer_end:
         raise ValueError(f"Invalid layer range: {layer_start}..{layer_end}")
 
-    token_ids, cache_stats = load_or_build_token_cache(llama)
+    dataset_label = get_dataset_label(args.dataset, args.c4_split)
+    token_cache_path = resolve_token_cache_path(args)
+    stats_dir = resolve_stats_dir(args)
+    input_report_path = resolve_input_report_path(args)
+    output_report_path = resolve_output_report_path(args)
+
+    token_ids, cache_stats = load_or_build_token_cache(
+        llama=llama,
+        dataset_name=args.dataset,
+        c4_split=args.c4_split,
+        seq_len=args.seq_len,
+        samples=args.samples,
+        seed=FIXED_SEED,
+        cache_path=token_cache_path,
+    )
     if cache_stats["cache_hit"]:
-        print(f"Token cache hit: {TOKEN_CACHE_PATH}")
+        print(f"Token cache hit: {token_cache_path}")
         print(f"Token cache load time: {cache_stats['cache_load_sec']:.3f} s")
     else:
-        print(f"Token cache created: {TOKEN_CACHE_PATH}")
+        print(f"Token cache created: {token_cache_path}")
         print(f"Load+tokenize: {cache_stats['load_plus_tokenize_sec']:.3f} s")
+        if "dataset_load_sec" in cache_stats:
+            print(f"Dataset load time: {cache_stats['dataset_load_sec']:.3f} s")
         print(f"Tokenize only: {cache_stats['tokenize_sec']:.3f} s")
-    print(f"Tokenized test corpus length: {len(token_ids)}")
+        if "docs_used" in cache_stats:
+            print(
+                f"C4 shuffled documents used: {cache_stats['docs_used']} "
+                f"(token pool: {cache_stats['token_pool_tokens']}, target: {cache_stats['target_token_count']})"
+            )
+    print(f"Tokenized corpus length: {len(token_ids)}")
 
     starts = get_sample_starts(token_ids, seq_len=args.seq_len, samples=args.samples, seed=FIXED_SEED)
     print(f"Collecting activations with seq_len={args.seq_len}, samples={len(starts)}")
@@ -643,7 +781,6 @@ def main() -> None:
 
     t0 = time.perf_counter()
     layer_indices = list(range(layer_start, layer_end + 1))
-    stats_dir = Path(args.stats_dir)
     print(f"Small sites (global pass): {', '.join(SMALL_SITE_ORDER)}")
     print(f"Large sites (per-layer pass): {', '.join(LARGE_SITE_ORDER)}")
     print(f"Saving sufficient statistics to: {stats_dir}")
@@ -680,7 +817,8 @@ def main() -> None:
             "- `ffn_w2_in` is the gated FFN activation entering `W2`.",
         ],
         results=input_results,
-        report_path=Path(args.input_report_path),
+        report_path=input_report_path,
+        dataset_label=dataset_label,
         seq_len=args.seq_len,
         samples=len(starts),
         elapsed_sec=elapsed,
@@ -697,7 +835,8 @@ def main() -> None:
             "- `w1_out`, `w3_out`, `w2_out` come from FFN projections.",
         ],
         results=output_results,
-        report_path=Path(args.output_report_path),
+        report_path=output_report_path,
+        dataset_label=dataset_label,
         seq_len=args.seq_len,
         samples=len(starts),
         elapsed_sec=elapsed,
@@ -707,8 +846,8 @@ def main() -> None:
     )
     print(f"\nSubspace analysis done in {elapsed:.3f} s")
     print(f"Stats saved to: {stats_dir}")
-    print(f"Input report saved to: {args.input_report_path}")
-    print(f"Output report saved to: {args.output_report_path}")
+    print(f"Input report saved to: {input_report_path}")
+    print(f"Output report saved to: {output_report_path}")
 
 
 if __name__ == "__main__":

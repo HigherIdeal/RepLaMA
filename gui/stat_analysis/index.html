@@ -1,0 +1,1455 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RepLaMA — Activation Subspace Analysis</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.2/dist/chart.umd.min.js"></script>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --surface: #1a1d27;
+      --surface2: #232635;
+      --surface3: #2a2f42;
+      --border: #2e3148;
+      --accent: #7c6af7;
+      --accent2: #4ecdc4;
+      --accent3: #f7b731;
+      --accent4: #ff6b6b;
+      --accent5: #a8e063;
+      --accent6: #fd9644;
+      --accent7: #45aaf2;
+      --text: #e8eaf6;
+      --muted: #8891b4;
+      --soft: #bac2df;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background: linear-gradient(180deg, #0d1016 0%, #111522 100%);
+      color: var(--text);
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      min-height: 100vh;
+    }
+
+    a { color: var(--accent2); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    header {
+      padding: 24px 32px 16px;
+      border-bottom: 1px solid var(--border);
+      background: linear-gradient(180deg, rgba(26,29,39,0.98), rgba(20,23,33,0.96));
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      backdrop-filter: blur(8px);
+    }
+    header h1 {
+      font-size: 1.7rem;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+    }
+    header h1 span { color: var(--accent); }
+    header p {
+      margin-top: 6px;
+      color: var(--muted);
+      font-size: 0.88rem;
+      line-height: 1.5;
+      max-width: 980px;
+    }
+
+    .meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 12px;
+    }
+    .meta-badge {
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 5px 12px;
+      font-size: 0.76rem;
+      color: var(--muted);
+    }
+    .meta-badge strong { color: var(--text); }
+
+    .top-tabs {
+      display: flex;
+      gap: 4px;
+      padding: 16px 32px 0;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+      position: sticky;
+      top: 108px;
+      z-index: 19;
+    }
+    .top-tab {
+      padding: 10px 22px;
+      border-radius: 10px 10px 0 0;
+      cursor: pointer;
+      font-size: 0.94rem;
+      font-weight: 700;
+      color: var(--muted);
+      border: 1px solid transparent;
+      border-bottom: none;
+      transition: all 0.18s ease;
+      user-select: none;
+    }
+    .top-tab:hover { color: var(--text); background: var(--surface2); }
+    .top-tab.active {
+      color: var(--accent3);
+      background: var(--bg);
+      border-color: var(--border);
+      border-bottom-color: var(--bg);
+    }
+
+    .top-panel { display: none; }
+    .top-panel.active { display: block; }
+
+    .panel-shell { padding: 22px 32px 40px; }
+
+    .control-row {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+
+    .mode-tabs,
+    .section-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .mode-tab,
+    .section-tab {
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+      padding: 8px 16px;
+      border-radius: 999px;
+      cursor: pointer;
+      font-size: 0.82rem;
+      font-weight: 700;
+      transition: all 0.18s ease;
+      user-select: none;
+    }
+    .section-tab {
+      font-family: 'Consolas', 'SFMono-Regular', monospace;
+      font-size: 0.80rem;
+    }
+    .mode-tab:hover,
+    .section-tab:hover {
+      color: var(--text);
+      border-color: var(--accent2);
+      transform: translateY(-1px);
+    }
+    .mode-tab.active,
+    .section-tab.active {
+      color: #fff;
+      background: linear-gradient(135deg, var(--accent), #5b76ff);
+      border-color: transparent;
+      box-shadow: 0 8px 18px rgba(124,106,247,0.18);
+    }
+    .mode-tab.compare.active {
+      background: linear-gradient(135deg, var(--accent3), #fd9644);
+      box-shadow: 0 8px 18px rgba(247,183,49,0.18);
+    }
+
+    .panel-context {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 18px;
+    }
+
+    .anomaly-box,
+    .help-box,
+    .load-box {
+      border-radius: 12px;
+      padding: 14px 18px;
+      margin-bottom: 22px;
+      font-size: 0.84rem;
+      line-height: 1.6;
+    }
+    .anomaly-box {
+      background: rgba(247, 183, 49, 0.08);
+      border: 1px solid rgba(247, 183, 49, 0.35);
+      color: #f7d87f;
+    }
+    .anomaly-box strong { color: var(--accent3); }
+    .help-box {
+      background: rgba(124,106,247,0.08);
+      border: 1px solid rgba(124,106,247,0.28);
+      color: #d9d3ff;
+    }
+    .load-box {
+      background: rgba(255,107,107,0.08);
+      border: 1px solid rgba(255,107,107,0.28);
+      color: #ffc7c7;
+    }
+
+    .stats-row {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 14px;
+      margin-bottom: 26px;
+    }
+    .stat-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 18px;
+    }
+    .stat-card .label {
+      font-size: 0.72rem;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      margin-bottom: 6px;
+    }
+    .stat-card .value {
+      font-size: 1.35rem;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .stat-card .sub {
+      margin-top: 3px;
+      font-size: 0.75rem;
+      color: var(--muted);
+      line-height: 1.4;
+    }
+
+    .chart-grid,
+    .report-chart-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(460px, 1fr));
+      gap: 20px;
+    }
+    .chart-card,
+    .report-chart-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 20px;
+    }
+    .chart-card h3,
+    .report-chart-card h3 {
+      font-size: 0.84rem;
+      font-weight: 700;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      margin-bottom: 14px;
+      line-height: 1.5;
+    }
+    .chart-card h3 span,
+    .report-chart-card h3 span {
+      color: var(--soft);
+      font-size: 0.75rem;
+      font-weight: 500;
+      text-transform: none;
+      letter-spacing: 0;
+    }
+    .chart-wrap,
+    .report-chart-wrap {
+      position: relative;
+      height: 260px;
+    }
+
+    .table-wrap,
+    .rank-table-wrap {
+      overflow-x: auto;
+      margin-top: 26px;
+    }
+    table,
+    .rank-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.81rem;
+    }
+    thead tr { background: var(--surface2); }
+    th,
+    .rank-table th {
+      padding: 9px 12px;
+      text-align: right;
+      color: var(--muted);
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      font-size: 0.73rem;
+      text-transform: uppercase;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    th:first-child,
+    .rank-table th:first-child { text-align: left; }
+    td,
+    .rank-table td {
+      padding: 8px 12px;
+      text-align: right;
+      border-bottom: 1px solid var(--border);
+      color: var(--text);
+      white-space: nowrap;
+    }
+    td:first-child,
+    .rank-table td:first-child {
+      text-align: left;
+      font-weight: 700;
+      color: var(--accent2);
+    }
+    tr:hover td,
+    .rank-table tr:hover td { background: var(--surface2); }
+    .highlight-cell { color: var(--accent3); font-weight: 700; }
+    .anomaly-row td { background: rgba(247,183,49,0.06) !important; }
+    .delta-pos { color: var(--accent5); font-weight: 700; }
+    .delta-neg { color: var(--accent4); font-weight: 700; }
+    .delta-flat { color: var(--muted); font-weight: 700; }
+
+    .report-main { padding: 28px 32px 44px; }
+    .report-section { margin-bottom: 34px; }
+    .report-section-title {
+      font-size: 0.78rem;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.1em;
+      color: var(--accent);
+      border-left: 3px solid var(--accent);
+      padding-left: 12px;
+      margin-bottom: 16px;
+    }
+    .report-intro {
+      color: var(--muted);
+      font-size: 0.88rem;
+      line-height: 1.7;
+      max-width: 980px;
+      margin-bottom: 18px;
+    }
+    .finding-grid,
+    .dataset-card-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 14px;
+    }
+    .finding-card,
+    .dataset-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 18px;
+    }
+    .finding-card .fc-label,
+    .dataset-card .fc-label {
+      font-size: 0.72rem;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      margin-bottom: 7px;
+    }
+    .finding-card .fc-body,
+    .dataset-card .fc-body {
+      font-size: 0.84rem;
+      color: var(--muted);
+      line-height: 1.65;
+    }
+    .finding-card .fc-body strong,
+    .dataset-card .fc-body strong { color: var(--text); }
+    .finding-card .fc-body code,
+    .dataset-card .fc-body code {
+      background: var(--surface2);
+      border-radius: 4px;
+      padding: 1px 5px;
+      font-size: 0.78rem;
+      color: var(--accent2);
+      font-family: monospace;
+    }
+    .alert-card { background: rgba(247,183,49,0.06); border-color: rgba(247,183,49,0.3); }
+    .alert-card .fc-label { color: var(--accent3); }
+    .info-card { background: rgba(124,106,247,0.06); border-color: rgba(124,106,247,0.25); }
+    .info-card .fc-label { color: var(--accent); }
+    .ok-card { background: rgba(78,205,196,0.05); border-color: rgba(78,205,196,0.22); }
+    .ok-card .fc-label { color: var(--accent2); }
+
+    .source-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 8px;
+    }
+    .source-pill {
+      border: 1px solid var(--border);
+      background: var(--surface2);
+      border-radius: 999px;
+      padding: 6px 12px;
+      font-size: 0.75rem;
+      color: var(--muted);
+    }
+
+    .divider {
+      border: none;
+      border-top: 1px solid var(--border);
+      margin: 32px 0;
+    }
+
+    @media (max-width: 900px) {
+      header, .top-tabs, .panel-shell, .report-main { padding-left: 18px; padding-right: 18px; }
+      .top-tabs { top: 116px; overflow-x: auto; }
+      .chart-grid, .report-chart-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+<header>
+  <h1>RepLaMA <span>Subspace Analysis</span></h1>
+  <p>
+    <code>reports/wikitext2</code>와 <code>reports/c4</code>의 Markdown 리포트를 직접 읽어,
+    단일 데이터셋 분석과 교차-데이터셋 겹쳐보기를 한 화면에서 비교하는 대시보드입니다.
+    겹쳐보기 모드는 요청대로 <strong>k95</strong>와 <strong>Top-5 EV</strong>만 고정해서 보여줍니다.
+  </p>
+  <div class="meta-row" id="global-meta"></div>
+</header>
+
+<div class="top-tabs" id="top-tabs">
+  <div class="top-tab" data-top="report">종합 리포트</div>
+  <div class="top-tab active" data-top="input">Input Activations</div>
+  <div class="top-tab" data-top="output">Output Activations</div>
+</div>
+
+<div id="panel-report" class="top-panel">
+  <div class="report-main">
+    <div class="report-section">
+      <div class="report-section-title">0 · 데이터셋 개요 및 원본 경로</div>
+      <div class="report-intro">
+        두 데이터셋 모두 동일한 프로토콜(<code>seq_len=2048</code>, <code>samples=128</code>, seed <code>99</code>)로 수집된 결과입니다.
+        이 섹션은 각각의 원본 Markdown을 기준으로 메타데이터를 재구성하고, 아래 종합 비교 차트와 해석 카드에서 구조적 차이와 공통 패턴을 함께 봅니다.
+      </div>
+      <div class="dataset-card-grid" id="report-dataset-cards"></div>
+    </div>
+
+    <hr class="divider" />
+
+    <div class="report-section">
+      <div class="report-section-title">1 · 핵심 발견</div>
+      <div class="finding-grid" id="report-findings"></div>
+    </div>
+
+    <hr class="divider" />
+
+    <div class="report-section">
+      <div class="report-section-title">2 · 전 섹션 비교 차트</div>
+      <div class="report-chart-grid">
+        <div class="report-chart-card">
+          <h3>평균 k95 / dim 비교 <span>site별 평균 유효 랭크 비율을 WikiText-2와 C4에서 나란히 비교</span></h3>
+          <div class="report-chart-wrap"><canvas id="rpt-avg-k95ratio"></canvas></div>
+        </div>
+        <div class="report-chart-card">
+          <h3>평균 Top-5 EV 비교 <span>site별 상위 5개 주성분 집중도를 데이터셋별로 비교</span></h3>
+          <div class="report-chart-wrap"><canvas id="rpt-avg-top5"></canvas></div>
+        </div>
+        <div class="report-chart-card">
+          <h3><code>ffn_w2_in</code> k95 overlay <span>Layer 1 collapse와 Layer 15 압축이 두 데이터셋에서 어떻게 재현되는지 확인</span></h3>
+          <div class="report-chart-wrap"><canvas id="rpt-w2in-k95"></canvas></div>
+        </div>
+        <div class="report-chart-card">
+          <h3><code>w2_out</code> Top-5 EV overlay <span>출력 측에서 분산 집중이 얼마나 강한지 비교</span></h3>
+          <div class="report-chart-wrap"><canvas id="rpt-w2out-top5"></canvas></div>
+        </div>
+      </div>
+    </div>
+
+    <hr class="divider" />
+
+    <div class="report-section">
+      <div class="report-section-title">3 · 섹션별 요약 테이블</div>
+      <div class="rank-table-wrap">
+        <table class="rank-table" id="report-summary-table"></table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="panel-input" class="top-panel active">
+  <div class="panel-shell">
+    <div class="control-row">
+      <div class="mode-tabs" id="input-mode-tabs"></div>
+      <div class="section-tabs" id="input-section-tabs"></div>
+    </div>
+    <div class="panel-context" id="input-context"></div>
+    <div class="help-box" id="input-help"></div>
+    <div class="anomaly-box" id="input-anomaly" style="display:none"></div>
+    <div class="stats-row" id="input-stats"></div>
+    <div class="chart-grid" id="input-charts"></div>
+    <div class="table-wrap" id="input-table"></div>
+  </div>
+</div>
+
+<div id="panel-output" class="top-panel">
+  <div class="panel-shell">
+    <div class="control-row">
+      <div class="mode-tabs" id="output-mode-tabs"></div>
+      <div class="section-tabs" id="output-section-tabs"></div>
+    </div>
+    <div class="panel-context" id="output-context"></div>
+    <div class="help-box" id="output-help"></div>
+    <div class="anomaly-box" id="output-anomaly" style="display:none"></div>
+    <div class="stats-row" id="output-stats"></div>
+    <div class="chart-grid" id="output-charts"></div>
+    <div class="table-wrap" id="output-table"></div>
+  </div>
+</div>
+
+<script>
+const DATASET_CONFIG = {
+  wikitext2: {
+    label: 'WikiText-2',
+    fullLabel: 'wikitext-2-raw-v1 (test)',
+    shortLabel: 'WT2',
+    color: '#7c6af7',
+    inputPath: '../../reports/wikitext2/analysis_input.md',
+    outputPath: '../../reports/wikitext2/analysis_output.md',
+  },
+  c4: {
+    label: 'C4',
+    fullLabel: 'allenai/c4 (en/validation, shuffled stream, seed=99)',
+    shortLabel: 'C4',
+    color: '#4ecdc4',
+    inputPath: '../../reports/c4/analysis_input.md',
+    outputPath: '../../reports/c4/analysis_output.md',
+  },
+};
+
+const PANEL_CONFIG = {
+  input: {
+    title: 'Input Activations',
+    sites: ['attn_qkv_in', 'attn_o_in', 'ffn_w1w3_in', 'ffn_w2_in'],
+  },
+  output: {
+    title: 'Output Activations',
+    sites: ['q_out', 'k_out', 'v_out', 'o_out', 'w1_out', 'w3_out', 'w2_out'],
+  },
+};
+
+const METRICS = {
+  layer: 'Layer',
+  dim: 'dim',
+  seen: 'seen',
+  used: 'used',
+  k90: 'k90',
+  k95: 'k95',
+  k99: 'k99',
+  pr: 'PR(%)',
+  top1: 'Top-1',
+  top5: 'Top-5',
+  top10: 'Top-10',
+  norm_mean: 'norm_mean',
+  norm_std: 'norm_std',
+};
+
+const METRIC_COLORS = {
+  k90: '#7c6af7',
+  k95: '#4ecdc4',
+  k99: '#ff6b6b',
+  pr: '#f7b731',
+  top1: '#ff6b6b',
+  top5: '#f7b731',
+  top10: '#a8e063',
+  norm: '#45aaf2',
+};
+
+const state = {
+  top: 'input',
+  input: { mode: 'wikitext2', site: PANEL_CONFIG.input.sites[0] },
+  output: { mode: 'wikitext2', site: PANEL_CONFIG.output.sites[0] },
+};
+
+const chartInstances = new Map();
+const reportStore = {};
+
+function avg(values) {
+  return values.reduce((sum, value) => sum + value, 0) / values.length;
+}
+
+function pct(value, digits = 1) {
+  return `${(value * 100).toFixed(digits)}%`;
+}
+
+function fmt(value, digits = 2) {
+  return Number(value).toFixed(digits);
+}
+
+function fmtInt(value) {
+  return Math.round(value).toLocaleString();
+}
+
+function signed(value, digits = 2, suffix = '') {
+  const sign = value > 0 ? '+' : '';
+  return `${sign}${value.toFixed(digits)}${suffix}`;
+}
+
+function deltaClass(value, threshold = 0.05) {
+  if (value > threshold) return 'delta-pos';
+  if (value < -threshold) return 'delta-neg';
+  return 'delta-flat';
+}
+
+function normalizeMetaKey(rawKey) {
+  return rawKey.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+}
+
+function parseNumber(cell) {
+  return Number(cell.replace(/,/g, '').replace(/%/g, '').trim());
+}
+
+function parseReportMarkdown(markdown) {
+  const lines = markdown.split(/\r?\n/);
+  const meta = {};
+  const sections = {};
+  let currentSection = null;
+  let readingTable = false;
+
+  for (const line of lines) {
+    const metaMatch = line.match(/^- ([^:]+): `([^`]*)`/);
+    if (metaMatch) {
+      meta[normalizeMetaKey(metaMatch[1])] = metaMatch[2];
+      continue;
+    }
+
+    if (line.startsWith('## ')) {
+      currentSection = line.slice(3).trim();
+      readingTable = false;
+      continue;
+    }
+
+    if (!currentSection) continue;
+
+    if (line.startsWith('|Layer|')) {
+      readingTable = true;
+      if (!sections[currentSection]) sections[currentSection] = [];
+      continue;
+    }
+
+    if (!readingTable) continue;
+    if (!line.startsWith('|')) continue;
+    if (/^\|[-:| ]+\|$/.test(line)) continue;
+
+    const cells = line.split('|').slice(1, -1).map((cell) => cell.trim());
+    if (!cells.length || Number.isNaN(Number(cells[0]))) continue;
+
+    sections[currentSection].push({
+      layer: parseNumber(cells[0]),
+      dim: parseNumber(cells[1]),
+      seen: parseNumber(cells[2]),
+      used: parseNumber(cells[3]),
+      k90: parseNumber(cells[4]),
+      k95: parseNumber(cells[5]),
+      k99: parseNumber(cells[6]),
+      pr: parseNumber(cells[7]),
+      top1: parseNumber(cells[8]),
+      top5: parseNumber(cells[9]),
+      top10: parseNumber(cells[10]),
+      norm_mean: parseNumber(cells[11]),
+      norm_std: parseNumber(cells[12]),
+    });
+  }
+
+  return { meta, sections };
+}
+
+async function loadReport(path) {
+  const response = await fetch(path);
+  if (!response.ok) {
+    throw new Error(`Failed to load ${path}: ${response.status} ${response.statusText}`);
+  }
+  return parseReportMarkdown(await response.text());
+}
+
+function getRows(dataset, panel, site) {
+  const bucket = reportStore[dataset] && reportStore[dataset][panel];
+  if (!bucket || !bucket.sections[site]) {
+    throw new Error(`Missing rows for ${dataset}/${panel}/${site}`);
+  }
+  return bucket.sections[site];
+}
+
+function getMeta(dataset, panel = 'input') {
+  return reportStore[dataset][panel].meta;
+}
+
+function getLayerRow(dataset, panel, site, layer) {
+  return getRows(dataset, panel, site).find((row) => row.layer === layer);
+}
+
+function summaryRowsForSite(site, rows) {
+  if (site === 'ffn_w2_in' || site === 'w2_out') {
+    return rows.filter((row) => row.layer !== 1 && row.layer !== 15);
+  }
+  return rows;
+}
+
+function averageSiteMetrics(dataset, panel, site) {
+  const rows = getRows(dataset, panel, site);
+  const cleanRows = summaryRowsForSite(site, rows);
+  return {
+    dim: rows[0].dim,
+    avgK95: avg(cleanRows.map((row) => row.k95)),
+    avgK95Ratio: avg(cleanRows.map((row) => row.k95 / row.dim * 100)),
+    avgPR: avg(cleanRows.map((row) => row.pr)),
+    avgTop1: avg(cleanRows.map((row) => row.top1 * 100)),
+    avgTop5: avg(cleanRows.map((row) => row.top5 * 100)),
+    minK95: Math.min(...cleanRows.map((row) => row.k95)),
+    maxK95: Math.max(...cleanRows.map((row) => row.k95)),
+  };
+}
+
+function getSiteNote(site) {
+  if (site === 'ffn_w2_in' || site === 'w2_out') {
+    return 'avg excludes Layer 1 and Layer 15 in summary views';
+  }
+  return 'stable across all layers';
+}
+
+function buildGlobalMeta() {
+  const wt2Meta = getMeta('wikitext2');
+  const c4Meta = getMeta('c4');
+  document.getElementById('global-meta').innerHTML = `
+    <div class="meta-badge">Loaded datasets: <strong>WikiText-2 + C4</strong></div>
+    <div class="meta-badge">Seq len: <strong>${wt2Meta.sequence_length}</strong></div>
+    <div class="meta-badge">Samples: <strong>${wt2Meta.sample_count}</strong></div>
+    <div class="meta-badge">Layer range: <strong>${wt2Meta.layer_range}</strong></div>
+    <div class="meta-badge">Compare mode: <strong>k95 + Top-5 EV</strong></div>
+    <div class="meta-badge">Covariance: <strong>${wt2Meta.covariance}</strong></div>
+    <div class="meta-badge">Runtime: <strong>WT2 ${wt2Meta.analysis_runtime} / C4 ${c4Meta.analysis_runtime}</strong></div>
+  `;
+}
+
+function renderModeTabs(panel) {
+  const container = document.getElementById(`${panel}-mode-tabs`);
+  const currentMode = state[panel].mode;
+  container.innerHTML = `
+    <button class="mode-tab ${currentMode === 'wikitext2' ? 'active' : ''}" data-panel="${panel}" data-mode="wikitext2">WikiText-2</button>
+    <button class="mode-tab ${currentMode === 'c4' ? 'active' : ''}" data-panel="${panel}" data-mode="c4">C4</button>
+    <button class="mode-tab compare ${currentMode === 'compare' ? 'active' : ''}" data-panel="${panel}" data-mode="compare">겹쳐보기 · k95 + Top-5</button>
+  `;
+}
+
+function renderSectionTabs(panel) {
+  const container = document.getElementById(`${panel}-section-tabs`);
+  const currentSite = state[panel].site;
+  container.innerHTML = PANEL_CONFIG[panel].sites.map((site) => `
+    <button class="section-tab ${site === currentSite ? 'active' : ''}" data-panel="${panel}" data-site="${site}">${site}</button>
+  `).join('');
+}
+
+function buildContextPills(panel) {
+  const container = document.getElementById(`${panel}-context`);
+  const { mode, site } = state[panel];
+
+  if (mode === 'compare') {
+    const wt2Meta = getMeta('wikitext2', panel);
+    const c4Meta = getMeta('c4', panel);
+    container.innerHTML = `
+      <div class="meta-badge">Mode: <strong>Overlay compare</strong></div>
+      <div class="meta-badge">Section: <strong>${site}</strong></div>
+      <div class="meta-badge">Dataset A: <strong>${DATASET_CONFIG.wikitext2.label}</strong></div>
+      <div class="meta-badge">Dataset B: <strong>${DATASET_CONFIG.c4.label}</strong></div>
+      <div class="meta-badge">Shared setup: <strong>${wt2Meta.sequence_length} / ${wt2Meta.sample_count}</strong></div>
+      <div class="meta-badge">Sources: <strong><a href="${DATASET_CONFIG.wikitext2[panel + 'Path']}" target="_blank">WT2 md</a> · <a href="${DATASET_CONFIG.c4[panel + 'Path']}" target="_blank">C4 md</a></strong></div>
+    `;
+    return;
+  }
+
+  const meta = getMeta(mode, panel);
+  container.innerHTML = `
+    <div class="meta-badge">Dataset: <strong>${DATASET_CONFIG[mode].label}</strong></div>
+    <div class="meta-badge">Section: <strong>${site}</strong></div>
+    <div class="meta-badge">Seq len: <strong>${meta.sequence_length}</strong></div>
+    <div class="meta-badge">Samples: <strong>${meta.sample_count}</strong></div>
+    <div class="meta-badge">Runtime: <strong>${meta.analysis_runtime}</strong></div>
+    <div class="meta-badge">Source: <strong><a href="${DATASET_CONFIG[mode][panel + 'Path']}" target="_blank">${panel}.md</a></strong></div>
+  `;
+}
+
+function buildHelpText(panel) {
+  const container = document.getElementById(`${panel}-help`);
+  const { mode, site } = state[panel];
+  if (mode === 'compare') {
+    container.innerHTML = `<strong>겹쳐보기 모드</strong>는 요청대로 <code>${site}</code>의 <code>k95</code>와 <code>Top-5 EV</code>만 두 데이터셋에 대해 겹쳐 보여줍니다. 단일 데이터셋 모드로 돌아가면 전체 지표(<code>k90/k95/k99</code>, <code>PR</code>, <code>Top-1/5/10</code>, <code>norm</code>)를 다시 볼 수 있습니다.`;
+  } else {
+    container.innerHTML = `<strong>${DATASET_CONFIG[mode].label}</strong> 단일 보기입니다. 현재 섹션은 <code>${site}</code>이고, 아래에는 전체 지표 차트와 레이어별 원표를 제공합니다. 다른 데이터셋과 직접 비교하려면 <strong>겹쳐보기</strong>를 선택하세요.`;
+  }
+}
+
+function buildSingleAnomaly(panel, dataset, site) {
+  if (site !== 'ffn_w2_in' && site !== 'w2_out') return '';
+  const layer1 = getLayerRow(dataset, panel, site, 1);
+  const layer15 = getLayerRow(dataset, panel, site, 15);
+  const dominantKey = site === 'ffn_w2_in' ? 'top1' : 'top5';
+  const dominantLabel = site === 'ffn_w2_in' ? 'Top-1' : 'Top-5';
+  return `
+    <strong>${DATASET_CONFIG[dataset].label} anomaly check</strong><br />
+    Layer 1: <code>k95=${fmtInt(layer1.k95)}</code>, <code>${dominantLabel}=${pct(layer1[dominantKey])}</code>, <code>norm_std=${fmt(layer1.norm_std, 2)}</code>.<br />
+    Layer 15: <code>k95=${fmtInt(layer15.k95)}</code>, <code>${dominantLabel}=${pct(layer15[dominantKey])}</code>, <code>norm_std=${fmt(layer15.norm_std, 2)}</code>.
+    두 점 모두 W2 경로의 분산 집중을 확인하기 좋은 레이어입니다.
+  `;
+}
+
+function buildCompareAnomaly(panel, site) {
+  if (site !== 'ffn_w2_in' && site !== 'w2_out') return '';
+  const dominantKey = site === 'ffn_w2_in' ? 'top1' : 'top5';
+  const dominantLabel = site === 'ffn_w2_in' ? 'Top-1' : 'Top-5';
+  const wt2L1 = getLayerRow('wikitext2', panel, site, 1);
+  const c4L1 = getLayerRow('c4', panel, site, 1);
+  const wt2L15 = getLayerRow('wikitext2', panel, site, 15);
+  const c4L15 = getLayerRow('c4', panel, site, 15);
+  return `
+    <strong>공유 anomaly 비교</strong><br />
+    Layer 1 collapse는 두 데이터셋 모두에서 유지됩니다. WT2는 <code>k95=${fmtInt(wt2L1.k95)}</code>, <code>${dominantLabel}=${pct(wt2L1[dominantKey])}</code>; C4는 <code>k95=${fmtInt(c4L1.k95)}</code>, <code>${dominantLabel}=${pct(c4L1[dominantKey])}</code>입니다.<br />
+    Layer 15에서도 WT2 <code>k95=${fmtInt(wt2L15.k95)}</code> / C4 <code>k95=${fmtInt(c4L15.k95)}</code>로 강한 압축이 남아 있어, W2 경로 특이점은 데이터셋 교체로 사라지지 않습니다.
+  `;
+}
+
+function renderAnomalyBox(panel) {
+  const container = document.getElementById(`${panel}-anomaly`);
+  const { mode, site } = state[panel];
+  const html = mode === 'compare' ? buildCompareAnomaly(panel, site) : buildSingleAnomaly(panel, mode, site);
+  container.innerHTML = html;
+  container.style.display = html ? 'block' : 'none';
+}
+
+function buildSingleStats(dataset, panel, site) {
+  const rows = getRows(dataset, panel, site);
+  const summary = averageSiteMetrics(dataset, panel, site);
+  const maxNorm = Math.max(...rows.map((row) => row.norm_mean));
+  const minNorm = Math.min(...rows.map((row) => row.norm_mean));
+  return `
+    <div class="stat-card">
+      <div class="label">Dataset</div>
+      <div class="value" style="color:${DATASET_CONFIG[dataset].color}">${DATASET_CONFIG[dataset].label}</div>
+      <div class="sub">single-dataset view</div>
+    </div>
+    <div class="stat-card">
+      <div class="label">Dimension</div>
+      <div class="value">${fmtInt(rows[0].dim)}</div>
+      <div class="sub">feature dimension</div>
+    </div>
+    <div class="stat-card">
+      <div class="label">Avg k95</div>
+      <div class="value" style="color:var(--accent2)">${fmtInt(summary.avgK95)}</div>
+      <div class="sub">range ${fmtInt(summary.minK95)}-${fmtInt(summary.maxK95)}</div>
+    </div>
+    <div class="stat-card">
+      <div class="label">Avg k95 / dim</div>
+      <div class="value" style="color:var(--accent3)">${summary.avgK95Ratio.toFixed(1)}%</div>
+      <div class="sub">effective rank ratio</div>
+    </div>
+    <div class="stat-card">
+      <div class="label">Avg PR</div>
+      <div class="value" style="color:var(--accent4)">${summary.avgPR.toFixed(2)}%</div>
+      <div class="sub">participation ratio</div>
+    </div>
+    <div class="stat-card">
+      <div class="label">Avg Top-5 EV</div>
+      <div class="value" style="color:var(--accent5)">${summary.avgTop5.toFixed(1)}%</div>
+      <div class="sub">top-5 explained variance</div>
+    </div>
+    <div class="stat-card">
+      <div class="label">Norm range</div>
+      <div class="value" style="color:var(--accent7)">${fmt(minNorm, 2)} - ${fmt(maxNorm, 2)}</div>
+      <div class="sub">layer-wise norm_mean</div>
+    </div>
+  `;
+}
+
+function buildCompareStats(panel, site) {
+  const wt2 = averageSiteMetrics('wikitext2', panel, site);
+  const c4 = averageSiteMetrics('c4', panel, site);
+  const deltaRatio = c4.avgK95Ratio - wt2.avgK95Ratio;
+  const deltaTop5 = c4.avgTop5 - wt2.avgTop5;
+  return `
+    <div class="stat-card">
+      <div class="label">Compare target</div>
+      <div class="value" style="color:var(--accent3)">${site}</div>
+      <div class="sub">k95 + Top-5 overlay</div>
+    </div>
+    <div class="stat-card">
+      <div class="label">WT2 avg k95 / dim</div>
+      <div class="value" style="color:${DATASET_CONFIG.wikitext2.color}">${wt2.avgK95Ratio.toFixed(1)}%</div>
+      <div class="sub">${DATASET_CONFIG.wikitext2.label}</div>
+    </div>
+    <div class="stat-card">
+      <div class="label">C4 avg k95 / dim</div>
+      <div class="value" style="color:${DATASET_CONFIG.c4.color}">${c4.avgK95Ratio.toFixed(1)}%</div>
+      <div class="sub">${DATASET_CONFIG.c4.label}</div>
+    </div>
+    <div class="stat-card">
+      <div class="label">Δ k95 / dim</div>
+      <div class="value ${deltaClass(deltaRatio, 0.2)}">${signed(deltaRatio, 2, 'pp')}</div>
+      <div class="sub">C4 - WT2</div>
+    </div>
+    <div class="stat-card">
+      <div class="label">WT2 avg Top-5</div>
+      <div class="value" style="color:${DATASET_CONFIG.wikitext2.color}">${wt2.avgTop5.toFixed(1)}%</div>
+      <div class="sub">${DATASET_CONFIG.wikitext2.label}</div>
+    </div>
+    <div class="stat-card">
+      <div class="label">C4 avg Top-5</div>
+      <div class="value" style="color:${DATASET_CONFIG.c4.color}">${c4.avgTop5.toFixed(1)}%</div>
+      <div class="sub">${DATASET_CONFIG.c4.label}</div>
+    </div>
+    <div class="stat-card">
+      <div class="label">Δ Top-5</div>
+      <div class="value ${deltaClass(deltaTop5, 0.5)}">${signed(deltaTop5, 2, 'pp')}</div>
+      <div class="sub">C4 - WT2</div>
+    </div>
+  `;
+}
+
+function destroyChart(id) {
+  if (chartInstances.has(id)) {
+    chartInstances.get(id).destroy();
+    chartInstances.delete(id);
+  }
+}
+
+function buildChart(containerId, chartId, title, subtitle) {
+  return `
+    <div class="chart-card">
+      <h3>${title} <span>${subtitle}</span></h3>
+      <div class="chart-wrap"><canvas id="${chartId}"></canvas></div>
+    </div>
+  `;
+}
+
+function baseChartOptions(yLabel) {
+  return {
+    responsive: true,
+    maintainAspectRatio: false,
+    interaction: { mode: 'index', intersect: false },
+    animation: { duration: 220 },
+    plugins: {
+      legend: {
+        labels: {
+          color: '#8891b4',
+          font: { size: 11 },
+          boxWidth: 14,
+          padding: 12,
+        },
+      },
+      tooltip: {
+        backgroundColor: '#1a1d27',
+        borderColor: '#2e3148',
+        borderWidth: 1,
+        titleColor: '#e8eaf6',
+        bodyColor: '#8891b4',
+      },
+    },
+    scales: {
+      x: {
+        title: { display: true, text: 'Layer', color: '#8891b4', font: { size: 11 } },
+        grid: { color: '#2e3148' },
+        ticks: { color: '#8891b4', font: { size: 11 } },
+      },
+      y: {
+        title: { display: true, text: yLabel, color: '#8891b4', font: { size: 11 } },
+        grid: { color: '#2e3148' },
+        ticks: { color: '#8891b4', font: { size: 11 } },
+      },
+    },
+  };
+}
+
+function createLineChart(canvasId, labels, datasets, yLabel, extraOptions = {}) {
+  destroyChart(canvasId);
+  const ctx = document.getElementById(canvasId).getContext('2d');
+  const chart = new Chart(ctx, {
+    type: 'line',
+    data: {
+      labels,
+      datasets: datasets.map((dataset) => ({
+        pointRadius: 3.5,
+        pointHoverRadius: 5,
+        borderWidth: 2,
+        tension: 0.28,
+        fill: false,
+        ...dataset,
+      })),
+    },
+    options: {
+      ...baseChartOptions(yLabel),
+      ...extraOptions,
+    },
+  });
+  chartInstances.set(canvasId, chart);
+}
+
+function createBarChart(canvasId, labels, datasets, yLabel) {
+  destroyChart(canvasId);
+  const ctx = document.getElementById(canvasId).getContext('2d');
+  const chart = new Chart(ctx, {
+    type: 'bar',
+    data: { labels, datasets },
+    options: {
+      ...baseChartOptions(yLabel),
+      interaction: { mode: 'index', intersect: false },
+    },
+  });
+  chartInstances.set(canvasId, chart);
+}
+
+function renderSingleCharts(panel, dataset, site) {
+  const rows = getRows(dataset, panel, site);
+  const container = document.getElementById(`${panel}-charts`);
+  const prefix = `${panel}-${dataset}-${site}`;
+  container.innerHTML = [
+    buildChart(`${panel}-charts`, `${prefix}-k`, 'Effective Rank', 'k90 / k95 / k99 across layers'),
+    buildChart(`${panel}-charts`, `${prefix}-pr`, 'Participation Ratio', 'higher means a flatter eigenspectrum'),
+    buildChart(`${panel}-charts`, `${prefix}-top`, 'Cumulative Explained Variance', 'Top-1 / Top-5 / Top-10'),
+    buildChart(`${panel}-charts`, `${prefix}-norm`, 'Activation Norm', 'layer-wise norm_mean'),
+  ].join('');
+
+  const labels = rows.map((row) => row.layer);
+  createLineChart(`${prefix}-k`, labels, [
+    { label: 'k90', data: rows.map((row) => row.k90), borderColor: METRIC_COLORS.k90, backgroundColor: METRIC_COLORS.k90 + '22' },
+    { label: 'k95', data: rows.map((row) => row.k95), borderColor: METRIC_COLORS.k95, backgroundColor: METRIC_COLORS.k95 + '22' },
+    { label: 'k99', data: rows.map((row) => row.k99), borderColor: METRIC_COLORS.k99, backgroundColor: METRIC_COLORS.k99 + '22' },
+  ], 'Principal Components');
+
+  createLineChart(`${prefix}-pr`, labels, [
+    { label: 'PR (%)', data: rows.map((row) => row.pr), borderColor: METRIC_COLORS.pr, backgroundColor: METRIC_COLORS.pr + '33', fill: true },
+  ], 'PR (%)');
+
+  createLineChart(`${prefix}-top`, labels, [
+    { label: 'Top-1', data: rows.map((row) => +(row.top1 * 100).toFixed(2)), borderColor: METRIC_COLORS.top1, backgroundColor: METRIC_COLORS.top1 + '22' },
+    { label: 'Top-5', data: rows.map((row) => +(row.top5 * 100).toFixed(2)), borderColor: METRIC_COLORS.top5, backgroundColor: METRIC_COLORS.top5 + '22' },
+    { label: 'Top-10', data: rows.map((row) => +(row.top10 * 100).toFixed(2)), borderColor: METRIC_COLORS.top10, backgroundColor: METRIC_COLORS.top10 + '22' },
+  ], 'Explained Variance (%)');
+
+  createLineChart(`${prefix}-norm`, labels, [
+    { label: 'norm_mean', data: rows.map((row) => row.norm_mean), borderColor: METRIC_COLORS.norm, backgroundColor: METRIC_COLORS.norm + '22' },
+  ], 'norm_mean');
+}
+
+function renderCompareCharts(panel, site) {
+  const wt2Rows = getRows('wikitext2', panel, site);
+  const c4Rows = getRows('c4', panel, site);
+  const container = document.getElementById(`${panel}-charts`);
+  const prefix = `${panel}-compare-${site}`;
+  container.innerHTML = [
+    buildChart(`${panel}-charts`, `${prefix}-k95`, 'k95 overlay', 'two datasets on the same layer axis'),
+    buildChart(`${panel}-charts`, `${prefix}-top5`, 'Top-5 EV overlay', 'fixed comparison metric for cross-dataset view'),
+  ].join('');
+
+  const labels = wt2Rows.map((row) => row.layer);
+  createLineChart(`${prefix}-k95`, labels, [
+    { label: 'WT2 k95', data: wt2Rows.map((row) => row.k95), borderColor: DATASET_CONFIG.wikitext2.color, backgroundColor: DATASET_CONFIG.wikitext2.color + '22' },
+    { label: 'C4 k95', data: c4Rows.map((row) => row.k95), borderColor: DATASET_CONFIG.c4.color, backgroundColor: DATASET_CONFIG.c4.color + '22' },
+  ], 'k95');
+
+  createLineChart(`${prefix}-top5`, labels, [
+    { label: 'WT2 Top-5', data: wt2Rows.map((row) => +(row.top5 * 100).toFixed(2)), borderColor: DATASET_CONFIG.wikitext2.color, backgroundColor: DATASET_CONFIG.wikitext2.color + '22' },
+    { label: 'C4 Top-5', data: c4Rows.map((row) => +(row.top5 * 100).toFixed(2)), borderColor: DATASET_CONFIG.c4.color, backgroundColor: DATASET_CONFIG.c4.color + '22' },
+  ], 'Top-5 EV (%)');
+}
+
+function buildSingleTable(rows, site) {
+  const anomalyLayers = site === 'ffn_w2_in' || site === 'w2_out' ? new Set([1, 15]) : new Set();
+  return `
+    <table>
+      <thead>
+        <tr>
+          <th>Layer</th>
+          <th>dim</th>
+          <th>k90</th>
+          <th>k95</th>
+          <th>k99</th>
+          <th>k95/dim</th>
+          <th>PR(%)</th>
+          <th>Top-1</th>
+          <th>Top-5</th>
+          <th>Top-10</th>
+          <th>norm_mean</th>
+          <th>norm_std</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${rows.map((row) => {
+          const anomaly = anomalyLayers.has(row.layer);
+          return `
+            <tr class="${anomaly ? 'anomaly-row' : ''}">
+              <td>${row.layer}</td>
+              <td>${fmtInt(row.dim)}</td>
+              <td>${fmtInt(row.k90)}</td>
+              <td class="${anomaly ? 'highlight-cell' : ''}">${fmtInt(row.k95)}</td>
+              <td>${fmtInt(row.k99)}</td>
+              <td>${(row.k95 / row.dim * 100).toFixed(1)}%</td>
+              <td>${row.pr.toFixed(2)}%</td>
+              <td>${pct(row.top1)}</td>
+              <td>${pct(row.top5)}</td>
+              <td>${pct(row.top10)}</td>
+              <td>${fmt(row.norm_mean, 4)}</td>
+              <td>${fmt(row.norm_std, 4)}</td>
+            </tr>
+          `;
+        }).join('')}
+      </tbody>
+    </table>
+  `;
+}
+
+function buildCompareTable(panel, site) {
+  const wt2Rows = getRows('wikitext2', panel, site);
+  const c4Rows = getRows('c4', panel, site);
+  const anomalyLayers = site === 'ffn_w2_in' || site === 'w2_out' ? new Set([1, 15]) : new Set();
+  return `
+    <table>
+      <thead>
+        <tr>
+          <th>Layer</th>
+          <th>WT2 k95</th>
+          <th>C4 k95</th>
+          <th>Δ k95</th>
+          <th>WT2 Top-5</th>
+          <th>C4 Top-5</th>
+          <th>Δ Top-5</th>
+          <th>Note</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${wt2Rows.map((wt2Row, index) => {
+          const c4Row = c4Rows[index];
+          const k95Delta = c4Row.k95 - wt2Row.k95;
+          const top5Delta = (c4Row.top5 - wt2Row.top5) * 100;
+          const anomaly = anomalyLayers.has(wt2Row.layer);
+          let note = 'stable';
+          if (anomaly && wt2Row.layer === 1) note = 'shared Layer 1 collapse';
+          if (anomaly && wt2Row.layer === 15) note = 'shared late-layer compression';
+          return `
+            <tr class="${anomaly ? 'anomaly-row' : ''}">
+              <td>${wt2Row.layer}</td>
+              <td>${fmtInt(wt2Row.k95)}</td>
+              <td>${fmtInt(c4Row.k95)}</td>
+              <td class="${deltaClass(k95Delta, 10)}">${signed(k95Delta, 0)}</td>
+              <td>${pct(wt2Row.top5)}</td>
+              <td>${pct(c4Row.top5)}</td>
+              <td class="${deltaClass(top5Delta, 0.3)}">${signed(top5Delta, 2, 'pp')}</td>
+              <td>${note}</td>
+            </tr>
+          `;
+        }).join('')}
+      </tbody>
+    </table>
+  `;
+}
+
+function renderPanel(panel) {
+  renderModeTabs(panel);
+  renderSectionTabs(panel);
+  buildContextPills(panel);
+  buildHelpText(panel);
+  renderAnomalyBox(panel);
+
+  const { mode, site } = state[panel];
+  const statsContainer = document.getElementById(`${panel}-stats`);
+  const tableContainer = document.getElementById(`${panel}-table`);
+
+  if (mode === 'compare') {
+    statsContainer.innerHTML = buildCompareStats(panel, site);
+    renderCompareCharts(panel, site);
+    tableContainer.innerHTML = buildCompareTable(panel, site);
+    return;
+  }
+
+  const rows = getRows(mode, panel, site);
+  statsContainer.innerHTML = buildSingleStats(mode, panel, site);
+  renderSingleCharts(panel, mode, site);
+  tableContainer.innerHTML = buildSingleTable(rows, site);
+}
+
+function reportDatasetCard(dataset) {
+  const inputMeta = getMeta(dataset, 'input');
+  const outputMeta = getMeta(dataset, 'output');
+  return `
+    <div class="dataset-card ${dataset === 'c4' ? 'info-card' : 'ok-card'}">
+      <div class="fc-label">${DATASET_CONFIG[dataset].label}</div>
+      <div class="fc-body">
+        <strong>${inputMeta.dataset}</strong><br />
+        Sequence length <code>${inputMeta.sequence_length}</code>, samples <code>${inputMeta.sample_count}</code>, layers <code>${inputMeta.layer_range}</code>.<br />
+        Runtime <code>${inputMeta.analysis_runtime}</code>.<br />
+        <div class="source-list">
+          <span class="source-pill"><a href="${DATASET_CONFIG[dataset].inputPath}" target="_blank">input md</a></span>
+          <span class="source-pill"><a href="${DATASET_CONFIG[dataset].outputPath}" target="_blank">output md</a></span>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function buildReportFindings() {
+  const wt2W2InL1 = getLayerRow('wikitext2', 'input', 'ffn_w2_in', 1);
+  const c4W2InL1 = getLayerRow('c4', 'input', 'ffn_w2_in', 1);
+  const wt2W2OutL1 = getLayerRow('wikitext2', 'output', 'w2_out', 1);
+  const c4W2OutL1 = getLayerRow('c4', 'output', 'w2_out', 1);
+  const wt2W2InL15 = getLayerRow('wikitext2', 'input', 'ffn_w2_in', 15);
+  const c4W2InL15 = getLayerRow('c4', 'input', 'ffn_w2_in', 15);
+  const wt2W2OutL15 = getLayerRow('wikitext2', 'output', 'w2_out', 15);
+  const c4W2OutL15 = getLayerRow('c4', 'output', 'w2_out', 15);
+
+  const wt2AttnIn = averageSiteMetrics('wikitext2', 'input', 'attn_qkv_in');
+  const c4AttnIn = averageSiteMetrics('c4', 'input', 'attn_qkv_in');
+  const wt2FfnIn = averageSiteMetrics('wikitext2', 'input', 'ffn_w1w3_in');
+  const c4FfnIn = averageSiteMetrics('c4', 'input', 'ffn_w1w3_in');
+  const wt2QOut = averageSiteMetrics('wikitext2', 'output', 'q_out');
+  const c4QOut = averageSiteMetrics('c4', 'output', 'q_out');
+  const wt2W1Out = averageSiteMetrics('wikitext2', 'output', 'w1_out');
+  const c4W1Out = averageSiteMetrics('c4', 'output', 'w1_out');
+  const wt2VOut = averageSiteMetrics('wikitext2', 'output', 'v_out');
+  const c4VOut = averageSiteMetrics('c4', 'output', 'v_out');
+
+  document.getElementById('report-findings').innerHTML = `
+    <div class="finding-card alert-card">
+      <div class="fc-label">Layer 1 W2 collapse는 dataset artifact가 아님</div>
+      <div class="fc-body">
+        <code>ffn_w2_in</code> Layer 1은 WT2 <strong>k95=${fmtInt(wt2W2InL1.k95)}</strong>, C4 <strong>k95=${fmtInt(c4W2InL1.k95)}</strong>로 동일하게 붕괴합니다.
+        출력 측 <code>w2_out</code>도 WT2 <strong>${pct(wt2W2OutL1.top1)}</strong>, C4 <strong>${pct(c4W2OutL1.top1)}</strong>의 Top-1 집중을 보여,
+        Layer 1 현상은 도메인 교체만으로 사라지지 않습니다.
+      </div>
+    </div>
+
+    <div class="finding-card alert-card">
+      <div class="fc-label">마지막 레이어 W2 압축도 두 데이터셋에서 재현</div>
+      <div class="fc-body">
+        <code>ffn_w2_in</code> Layer 15의 k95는 WT2 <strong>${fmtInt(wt2W2InL15.k95)}</strong>, C4 <strong>${fmtInt(c4W2InL15.k95)}</strong>까지 떨어집니다.
+        <code>w2_out</code> Layer 15의 Top-5는 WT2 <strong>${pct(wt2W2OutL15.top5)}</strong>, C4 <strong>${pct(c4W2OutL15.top5)}</strong>로 매우 높아,
+        후반부 FFN down-projection이 공통적으로 특정 서브스페이스에 강하게 집중됩니다.
+      </div>
+    </div>
+
+    <div class="finding-card info-card">
+      <div class="fc-label">C4가 입력 측 서브스페이스를 약간 더 넓게 사용</div>
+      <div class="fc-body">
+        <code>attn_qkv_in</code> 평균 k95/dim은 WT2 <strong>${wt2AttnIn.avgK95Ratio.toFixed(1)}%</strong>, C4 <strong>${c4AttnIn.avgK95Ratio.toFixed(1)}%</strong>입니다.
+        <code>ffn_w1w3_in</code>도 WT2 <strong>${wt2FfnIn.avgK95Ratio.toFixed(1)}%</strong> 대비 C4 <strong>${c4FfnIn.avgK95Ratio.toFixed(1)}%</strong>로 더 높아,
+        C4가 입력 분포를 조금 더 넓은 방향으로 퍼뜨리는 경향이 있습니다.
+      </div>
+    </div>
+
+    <div class="finding-card ok-card">
+      <div class="fc-label">출력 저랭크 구조는 두 데이터셋에서 매우 안정적</div>
+      <div class="fc-body">
+        <code>q_out</code> 평균 k95/dim은 WT2 <strong>${wt2QOut.avgK95Ratio.toFixed(1)}%</strong>, C4 <strong>${c4QOut.avgK95Ratio.toFixed(1)}%</strong>이고,
+        <code>w1_out</code>은 WT2 <strong>${wt2W1Out.avgK95Ratio.toFixed(1)}%</strong>, C4 <strong>${c4W1Out.avgK95Ratio.toFixed(1)}%</strong>입니다.
+        반면 <code>v_out</code>은 WT2 <strong>${wt2VOut.avgK95Ratio.toFixed(1)}%</strong>, C4 <strong>${c4VOut.avgK95Ratio.toFixed(1)}%</strong>로 더 넓게 유지되어,
+        Q/W1 계열의 저랭크성과 V 경로의 상대적 풀랭크성이 corpus 전반에서 공통적으로 반복됩니다.
+      </div>
+    </div>
+  `;
+}
+
+function renderReportCharts() {
+  const sites = [...PANEL_CONFIG.input.sites, ...PANEL_CONFIG.output.sites];
+  const labels = sites;
+
+  createBarChart('rpt-avg-k95ratio', labels, [
+    {
+      label: 'WikiText-2',
+      data: sites.map((site) => {
+        const panel = PANEL_CONFIG.input.sites.includes(site) ? 'input' : 'output';
+        return +averageSiteMetrics('wikitext2', panel, site).avgK95Ratio.toFixed(2);
+      }),
+      backgroundColor: DATASET_CONFIG.wikitext2.color + 'aa',
+      borderColor: DATASET_CONFIG.wikitext2.color,
+      borderWidth: 1,
+    },
+    {
+      label: 'C4',
+      data: sites.map((site) => {
+        const panel = PANEL_CONFIG.input.sites.includes(site) ? 'input' : 'output';
+        return +averageSiteMetrics('c4', panel, site).avgK95Ratio.toFixed(2);
+      }),
+      backgroundColor: DATASET_CONFIG.c4.color + 'aa',
+      borderColor: DATASET_CONFIG.c4.color,
+      borderWidth: 1,
+    },
+  ], 'avg k95 / dim (%)');
+
+  createBarChart('rpt-avg-top5', labels, [
+    {
+      label: 'WikiText-2',
+      data: sites.map((site) => {
+        const panel = PANEL_CONFIG.input.sites.includes(site) ? 'input' : 'output';
+        return +averageSiteMetrics('wikitext2', panel, site).avgTop5.toFixed(2);
+      }),
+      backgroundColor: DATASET_CONFIG.wikitext2.color + 'aa',
+      borderColor: DATASET_CONFIG.wikitext2.color,
+      borderWidth: 1,
+    },
+    {
+      label: 'C4',
+      data: sites.map((site) => {
+        const panel = PANEL_CONFIG.input.sites.includes(site) ? 'input' : 'output';
+        return +averageSiteMetrics('c4', panel, site).avgTop5.toFixed(2);
+      }),
+      backgroundColor: DATASET_CONFIG.c4.color + 'aa',
+      borderColor: DATASET_CONFIG.c4.color,
+      borderWidth: 1,
+    },
+  ], 'avg Top-5 EV (%)');
+
+  const w2InWt2 = getRows('wikitext2', 'input', 'ffn_w2_in');
+  const w2InC4 = getRows('c4', 'input', 'ffn_w2_in');
+  createLineChart('rpt-w2in-k95', w2InWt2.map((row) => row.layer), [
+    { label: 'WT2 ffn_w2_in', data: w2InWt2.map((row) => row.k95), borderColor: DATASET_CONFIG.wikitext2.color, backgroundColor: DATASET_CONFIG.wikitext2.color + '22' },
+    { label: 'C4 ffn_w2_in', data: w2InC4.map((row) => row.k95), borderColor: DATASET_CONFIG.c4.color, backgroundColor: DATASET_CONFIG.c4.color + '22' },
+  ], 'k95');
+
+  const w2OutWt2 = getRows('wikitext2', 'output', 'w2_out');
+  const w2OutC4 = getRows('c4', 'output', 'w2_out');
+  createLineChart('rpt-w2out-top5', w2OutWt2.map((row) => row.layer), [
+    { label: 'WT2 w2_out', data: w2OutWt2.map((row) => +(row.top5 * 100).toFixed(2)), borderColor: DATASET_CONFIG.wikitext2.color, backgroundColor: DATASET_CONFIG.wikitext2.color + '22' },
+    { label: 'C4 w2_out', data: w2OutC4.map((row) => +(row.top5 * 100).toFixed(2)), borderColor: DATASET_CONFIG.c4.color, backgroundColor: DATASET_CONFIG.c4.color + '22' },
+  ], 'Top-5 EV (%)');
+}
+
+function buildReportSummaryTable() {
+  const sites = [...PANEL_CONFIG.input.sites, ...PANEL_CONFIG.output.sites];
+  const html = `
+    <thead>
+      <tr>
+        <th>Section</th>
+        <th>WT2 avg k95/dim</th>
+        <th>C4 avg k95/dim</th>
+        <th>Δ k95/dim</th>
+        <th>WT2 avg Top-5</th>
+        <th>C4 avg Top-5</th>
+        <th>Δ Top-5</th>
+        <th>Note</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${sites.map((site) => {
+        const panel = PANEL_CONFIG.input.sites.includes(site) ? 'input' : 'output';
+        const wt2 = averageSiteMetrics('wikitext2', panel, site);
+        const c4 = averageSiteMetrics('c4', panel, site);
+        const deltaRatio = c4.avgK95Ratio - wt2.avgK95Ratio;
+        const deltaTop5 = c4.avgTop5 - wt2.avgTop5;
+        let note = getSiteNote(site);
+        if (site === 'ffn_w2_in' || site === 'w2_out') {
+          note = 'shared anomaly; summary excludes L1/L15';
+        } else if (Math.abs(deltaRatio) < 0.5 && Math.abs(deltaTop5) < 1.0) {
+          note = 'highly stable across corpora';
+        } else if (deltaRatio > 0.5) {
+          note = 'C4 uses a broader subspace';
+        } else if (deltaRatio < -0.5) {
+          note = 'WT2 uses a broader subspace';
+        }
+        return `
+          <tr>
+            <td>${site}</td>
+            <td>${wt2.avgK95Ratio.toFixed(1)}%</td>
+            <td>${c4.avgK95Ratio.toFixed(1)}%</td>
+            <td class="${deltaClass(deltaRatio, 0.2)}">${signed(deltaRatio, 2, 'pp')}</td>
+            <td>${wt2.avgTop5.toFixed(1)}%</td>
+            <td>${c4.avgTop5.toFixed(1)}%</td>
+            <td class="${deltaClass(deltaTop5, 0.5)}">${signed(deltaTop5, 2, 'pp')}</td>
+            <td>${note}</td>
+          </tr>
+        `;
+      }).join('')}
+    </tbody>
+  `;
+  document.getElementById('report-summary-table').innerHTML = html;
+}
+
+function renderReport() {
+  document.getElementById('report-dataset-cards').innerHTML = [
+    reportDatasetCard('wikitext2'),
+    reportDatasetCard('c4'),
+  ].join('');
+  buildReportFindings();
+  renderReportCharts();
+  buildReportSummaryTable();
+}
+
+function switchTop(nextTop) {
+  state.top = nextTop;
+  document.querySelectorAll('.top-tab').forEach((tab) => {
+    tab.classList.toggle('active', tab.dataset.top === nextTop);
+  });
+  document.querySelectorAll('.top-panel').forEach((panel) => {
+    panel.classList.toggle('active', panel.id === `panel-${nextTop}`);
+  });
+  if (nextTop === 'report') {
+    renderReport();
+  } else {
+    renderPanel(nextTop);
+  }
+}
+
+function bindEvents() {
+  document.getElementById('top-tabs').addEventListener('click', (event) => {
+    const tab = event.target.closest('.top-tab');
+    if (!tab) return;
+    switchTop(tab.dataset.top);
+  });
+
+  ['input', 'output'].forEach((panel) => {
+    document.getElementById(`${panel}-mode-tabs`).addEventListener('click', (event) => {
+      const button = event.target.closest('.mode-tab');
+      if (!button) return;
+      state[panel].mode = button.dataset.mode;
+      renderPanel(panel);
+    });
+
+    document.getElementById(`${panel}-section-tabs`).addEventListener('click', (event) => {
+      const button = event.target.closest('.section-tab');
+      if (!button) return;
+      state[panel].site = button.dataset.site;
+      renderPanel(panel);
+    });
+  });
+}
+
+function showLoadError(error) {
+  const message = `
+    <div class="load-box">
+      <strong>리포트 로딩 실패</strong><br />
+      ${String(error.message || error)}<br />
+      이 페이지는 <code>../../reports/wikitext2/*.md</code> 와 <code>../../reports/c4/*.md</code> 를 <code>fetch()</code> 로 읽습니다.
+      브라우저에서 <code>file://</code> 로 직접 열면 막힐 수 있으니, 가능하면 repo 루트에서 간단한 로컬 서버(<code>python -m http.server</code>)로 띄워서 확인하세요.
+    </div>
+  `;
+  document.getElementById('panel-report').innerHTML = `<div class="report-main">${message}</div>`;
+  document.getElementById('panel-input').innerHTML = `<div class="panel-shell">${message}</div>`;
+  document.getElementById('panel-output').innerHTML = `<div class="panel-shell">${message}</div>`;
+}
+
+async function init() {
+  try {
+    reportStore.wikitext2 = {
+      input: await loadReport(DATASET_CONFIG.wikitext2.inputPath),
+      output: await loadReport(DATASET_CONFIG.wikitext2.outputPath),
+    };
+    reportStore.c4 = {
+      input: await loadReport(DATASET_CONFIG.c4.inputPath),
+      output: await loadReport(DATASET_CONFIG.c4.outputPath),
+    };
+
+    buildGlobalMeta();
+    bindEvents();
+    renderPanel('input');
+    renderPanel('output');
+    if (state.top === 'report') {
+      renderReport();
+    }
+  } catch (error) {
+    console.error(error);
+    showLoadError(error);
+  }
+}
+
+init();
+</script>
+</body>
+</html>

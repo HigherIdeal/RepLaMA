@@ -2,3 +2,4 @@ __pycache__/
 *.pyc
 .cache/
 reports/analysis_stats/
+reports/*/analysis_stats/
