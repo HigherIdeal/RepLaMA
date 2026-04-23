@@ -1,4 +1,5 @@
 import argparse
+import gc
 import math
 import os
 import random
@@ -25,6 +26,7 @@ FIXED_SEED = 99
 TOKEN_CACHE_PATH = ROOT / ".cache" / "wikitext2_test_tokens.pt"
 DEFAULT_INPUT_REPORT_PATH = ROOT / "reports" / "analysis_input.md"
 DEFAULT_OUTPUT_REPORT_PATH = ROOT / "reports" / "analysis_output.md"
+DEFAULT_STATS_DIR = ROOT / "reports" / "analysis_stats"
 
 INPUT_SITE_ORDER = [
     "attn_qkv_in",
@@ -41,15 +43,22 @@ OUTPUT_SITE_ORDER = [
     "w3_out",
     "w2_out",
 ]
-
-INPUT_SITE_GROUPS = [
-    ("input", INPUT_SITE_ORDER),
+SMALL_SITE_ORDER = [
+    "attn_qkv_in",
+    "attn_o_in",
+    "ffn_w2_in",
+    "q_out",
+    "k_out",
+    "v_out",
+    "o_out",
+    "w2_out",
 ]
-OUTPUT_SITE_GROUPS = [
-    ("output_attn", ["q_out", "k_out", "v_out", "o_out", "w2_out"]),
-    ("output_w1", ["w1_out"]),
-    ("output_w3", ["w3_out"]),
+LARGE_SITE_ORDER = [
+    "ffn_w1w3_in",
+    "w1_out",
+    "w3_out",
 ]
+ALL_SITE_ORDER = SMALL_SITE_ORDER + LARGE_SITE_ORDER
 
 
 @dataclass
@@ -74,20 +83,22 @@ class SubspaceResult:
 
 
 class ExactCovCollector:
-    def __init__(self):
+    def __init__(self, accum_device: str = "cuda", accum_dtype: torch.dtype = torch.float32):
+        self.accum_device = torch.device(accum_device)
+        self.accum_dtype = accum_dtype
         self.feature_dim = 0
         self.vectors_seen = 0
         self.vectors_used = 0
         self.element_count = 0
         self.sum_vec: torch.Tensor | None = None
         self.xtx: torch.Tensor | None = None
-        self.sum_elements = 0.0
-        self.sumsq_elements = 0.0
-        self.sum_norm = 0.0
-        self.sumsq_norm = 0.0
+        self.sum_elements: torch.Tensor | None = None
+        self.sumsq_elements: torch.Tensor | None = None
+        self.sum_norm: torch.Tensor | None = None
+        self.sumsq_norm: torch.Tensor | None = None
 
     def update(self, x: torch.Tensor) -> None:
-        flat = x.detach().reshape(-1, x.shape[-1]).double().cpu()
+        flat = x.detach().reshape(-1, x.shape[-1]).to(device=self.accum_device, dtype=self.accum_dtype)
         n, d = flat.shape
         self.feature_dim = d
         self.vectors_seen += n
@@ -95,27 +106,73 @@ class ExactCovCollector:
         self.element_count += n * d
 
         if self.sum_vec is None:
-            self.sum_vec = torch.zeros(d, dtype=torch.float64)
+            self.sum_vec = torch.zeros(d, dtype=self.accum_dtype, device=self.accum_device)
         self.sum_vec += flat.sum(dim=0)
 
         if self.xtx is None:
-            self.xtx = torch.zeros((d, d), dtype=torch.float64)
+            self.xtx = torch.zeros((d, d), dtype=self.accum_dtype, device=self.accum_device)
         self.xtx += flat.t().matmul(flat)
 
-        self.sum_elements += float(flat.sum().item())
-        self.sumsq_elements += float(flat.square().sum().item())
+        if self.sum_elements is None:
+            self.sum_elements = torch.zeros((), dtype=self.accum_dtype, device=self.accum_device)
+            self.sumsq_elements = torch.zeros((), dtype=self.accum_dtype, device=self.accum_device)
+            self.sum_norm = torch.zeros((), dtype=self.accum_dtype, device=self.accum_device)
+            self.sumsq_norm = torch.zeros((), dtype=self.accum_dtype, device=self.accum_device)
+
+        self.sum_elements += flat.sum()
+        self.sumsq_elements += flat.square().sum()
 
         norms = torch.linalg.vector_norm(flat, dim=1)
-        self.sum_norm += float(norms.sum().item())
-        self.sumsq_norm += float(norms.square().sum().item())
+        self.sum_norm += norms.sum()
+        self.sumsq_norm += norms.square().sum()
 
-    def finalize(self, key: str, layer: int, site: str) -> SubspaceResult:
-        if self.vectors_seen < 2 or self.sum_vec is None or self.xtx is None:
+    def state_dict(self) -> Dict[str, object]:
+        return {
+            "feature_dim": self.feature_dim,
+            "vectors_seen": self.vectors_seen,
+            "vectors_used": self.vectors_used,
+            "element_count": self.element_count,
+            "sum_vec": None if self.sum_vec is None else self.sum_vec.detach().cpu(),
+            "xtx": None if self.xtx is None else self.xtx.detach().cpu(),
+            "sum_elements": None if self.sum_elements is None else self.sum_elements.detach().cpu(),
+            "sumsq_elements": None if self.sumsq_elements is None else self.sumsq_elements.detach().cpu(),
+            "sum_norm": None if self.sum_norm is None else self.sum_norm.detach().cpu(),
+            "sumsq_norm": None if self.sumsq_norm is None else self.sumsq_norm.detach().cpu(),
+        }
+
+    @staticmethod
+    def finalize_from_state(state: Dict[str, object], key: str, layer: int, site: str) -> SubspaceResult:
+        vectors_seen = int(state["vectors_seen"])
+        vectors_used = int(state["vectors_used"])
+        feature_dim = int(state["feature_dim"])
+        element_count = int(state["element_count"])
+        sum_vec = state["sum_vec"]
+        xtx = state["xtx"]
+        sum_elements = state["sum_elements"]
+        sumsq_elements = state["sumsq_elements"]
+        sum_norm = state["sum_norm"]
+        sumsq_norm = state["sumsq_norm"]
+        if (
+            vectors_seen < 2
+            or sum_vec is None
+            or xtx is None
+            or sum_elements is None
+            or sumsq_elements is None
+            or sum_norm is None
+            or sumsq_norm is None
+        ):
             raise RuntimeError(f"Insufficient vectors for {key}.")
 
-        n = self.vectors_seen
-        mean_vec = self.sum_vec / n
-        cov = self.xtx / n - torch.outer(mean_vec, mean_vec)
+        n = vectors_seen
+        sum_vec = sum_vec.double()
+        xtx = xtx.double()
+        sum_elements = float(sum_elements.item())
+        sumsq_elements = float(sumsq_elements.item())
+        sum_norm = float(sum_norm.item())
+        sumsq_norm = float(sumsq_norm.item())
+
+        mean_vec = sum_vec / n
+        cov = xtx / n - torch.outer(mean_vec, mean_vec)
         cov = (cov + cov.t()) * 0.5
 
         eigvals = torch.linalg.eigvalsh(cov)
@@ -133,12 +190,79 @@ class ExactCovCollector:
             hit = torch.nonzero(csum >= thresh, as_tuple=False)
             return int(hit[0].item() + 1) if hit.numel() > 0 else int(csum.shape[0])
 
-        value_mean = self.sum_elements / max(self.element_count, 1)
-        ex2 = self.sumsq_elements / max(self.element_count, 1)
+        value_mean = sum_elements / max(element_count, 1)
+        ex2 = sumsq_elements / max(element_count, 1)
         value_std = math.sqrt(max(0.0, ex2 - value_mean * value_mean))
 
-        norm_mean = self.sum_norm / max(n, 1)
-        en2 = self.sumsq_norm / max(n, 1)
+        norm_mean = sum_norm / max(n, 1)
+        en2 = sumsq_norm / max(n, 1)
+        norm_std = math.sqrt(max(0.0, en2 - norm_mean * norm_mean))
+
+        return SubspaceResult(
+            key=key,
+            layer=layer,
+            site=site,
+            feature_dim=feature_dim,
+            vectors_seen=vectors_seen,
+            vectors_used=vectors_used,
+            value_mean=value_mean,
+            value_std=value_std,
+            norm_mean=norm_mean,
+            norm_std=norm_std,
+            k90=k_for(0.90),
+            k95=k_for(0.95),
+            k99=k_for(0.99),
+            participation_ratio=float((eigvals.sum().pow(2) / (eigvals.pow(2).sum() + 1e-12)).item()),
+            top1_ratio=float(ratios[:1].sum().item()),
+            top5_ratio=float(ratios[:5].sum().item()),
+            top10_ratio=float(ratios[:10].sum().item()),
+        )
+
+    def finalize(self, key: str, layer: int, site: str) -> SubspaceResult:
+        if (
+            self.vectors_seen < 2
+            or self.sum_vec is None
+            or self.xtx is None
+            or self.sum_elements is None
+            or self.sumsq_elements is None
+            or self.sum_norm is None
+            or self.sumsq_norm is None
+        ):
+            raise RuntimeError(f"Insufficient vectors for {key}.")
+
+        n = self.vectors_seen
+        sum_vec = self.sum_vec.detach().cpu().double()
+        xtx = self.xtx.detach().cpu().double()
+        sum_elements = float(self.sum_elements.detach().cpu().item())
+        sumsq_elements = float(self.sumsq_elements.detach().cpu().item())
+        sum_norm = float(self.sum_norm.detach().cpu().item())
+        sumsq_norm = float(self.sumsq_norm.detach().cpu().item())
+
+        mean_vec = sum_vec / n
+        cov = xtx / n - torch.outer(mean_vec, mean_vec)
+        cov = (cov + cov.t()) * 0.5
+
+        eigvals = torch.linalg.eigvalsh(cov)
+        eigvals = torch.clamp(eigvals, min=0.0)
+        eigvals = torch.flip(eigvals, dims=[0])
+
+        total = float(eigvals.sum().item())
+        if total <= 0:
+            raise RuntimeError(f"Zero total variance for {key}.")
+
+        ratios = eigvals / total
+        csum = torch.cumsum(ratios, dim=0)
+
+        def k_for(thresh: float) -> int:
+            hit = torch.nonzero(csum >= thresh, as_tuple=False)
+            return int(hit[0].item() + 1) if hit.numel() > 0 else int(csum.shape[0])
+
+        value_mean = sum_elements / max(self.element_count, 1)
+        ex2 = sumsq_elements / max(self.element_count, 1)
+        value_std = math.sqrt(max(0.0, ex2 - value_mean * value_mean))
+
+        norm_mean = sum_norm / max(n, 1)
+        en2 = sumsq_norm / max(n, 1)
         norm_std = math.sqrt(max(0.0, en2 - norm_mean * norm_mean))
 
         return SubspaceResult(
@@ -176,6 +300,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--seq-len", type=int, default=2048)
     parser.add_argument("--samples", type=int, default=128)
+    parser.add_argument("--batch-size", type=int, default=4)
+    parser.add_argument("--stats-dir", type=str, default=str(DEFAULT_STATS_DIR))
     parser.add_argument("--input-report-path", type=str, default=str(DEFAULT_INPUT_REPORT_PATH))
     parser.add_argument("--output-report-path", type=str, default=str(DEFAULT_OUTPUT_REPORT_PATH))
     parser.add_argument(
@@ -244,16 +370,71 @@ def make_collectors(site_names: Sequence[str]) -> Dict[str, ExactCovCollector]:
     return {site: ExactCovCollector() for site in site_names}
 
 
-def run_layer_collection_group(
+def make_layered_collectors(
+    layer_indices: Sequence[int],
+    site_names: Sequence[str],
+) -> Dict[int, Dict[str, ExactCovCollector]]:
+    return {
+        layer_idx: {site: ExactCovCollector() for site in site_names}
+        for layer_idx in layer_indices
+    }
+
+
+def batch_starts(starts: List[int], batch_size: int) -> Sequence[List[int]]:
+    for i in range(0, len(starts), batch_size):
+        yield starts[i : i + batch_size]
+
+
+def run_global_collection(
+    starts: List[int],
+    seq_len: int,
+    token_ids: List[int],
+    llama: Llama,
+    layer_indices: Sequence[int],
+    batch_size: int,
+    collectors_by_layer: Dict[int, Dict[str, ExactCovCollector]],
+    site_names: Sequence[str],
+) -> None:
+    target_layers = set(layer_indices)
+    target_sites = set(site_names)
+    site_summary = ",".join(site_names)
+
+    def analysis_hook(hook_layer_idx: int, site: str, tensor: torch.Tensor) -> None:
+        if hook_layer_idx in target_layers and site in target_sites:
+            collectors_by_layer[hook_layer_idx][site].update(tensor)
+
+    model_impl.set_analysis_hook(analysis_hook)
+    try:
+        with torch.inference_mode():
+            progress = tqdm(
+                batch_starts(starts, batch_size),
+                total=(len(starts) + batch_size - 1) // batch_size,
+                desc=f"all_layers:small_sites[{site_summary}]",
+                unit="batch",
+            )
+            for start_batch in progress:
+                batch_tokens = []
+                for start in start_batch:
+                    window = token_ids[start : start + seq_len + 1]
+                    batch_tokens.append(window[:-1])
+                tokens = torch.tensor(batch_tokens, dtype=torch.long, device="cuda")
+                _ = llama.model.forward(tokens, start_pos=0)
+    finally:
+        model_impl.set_analysis_hook(None)
+
+
+def run_layer_collection(
     starts: List[int],
     seq_len: int,
     token_ids: List[int],
     llama: Llama,
     layer_idx: int,
-    group_name: str,
+    batch_size: int,
     collectors: Dict[str, ExactCovCollector],
+    site_names: Sequence[str],
 ) -> None:
-    target_sites = set(collectors.keys())
+    target_sites = set(site_names)
+    site_summary = ",".join(site_names)
 
     def analysis_hook(hook_layer_idx: int, site: str, tensor: torch.Tensor) -> None:
         if hook_layer_idx == layer_idx and site in target_sites:
@@ -262,46 +443,106 @@ def run_layer_collection_group(
     model_impl.set_analysis_hook(analysis_hook)
     try:
         with torch.inference_mode():
-            progress = tqdm(starts, desc=f"layer{layer_idx}:{group_name}", unit="sample")
-            for start in progress:
-                window = token_ids[start : start + seq_len + 1]
-                tokens = torch.tensor(window[:-1], dtype=torch.long, device="cuda").unsqueeze(0)
+            progress = tqdm(
+                batch_starts(starts, batch_size),
+                total=(len(starts) + batch_size - 1) // batch_size,
+                desc=f"layer{layer_idx}:large_sites[{site_summary}]",
+                unit="batch",
+            )
+            for start_batch in progress:
+                batch_tokens = []
+                for start in start_batch:
+                    window = token_ids[start : start + seq_len + 1]
+                    batch_tokens.append(window[:-1])
+                tokens = torch.tensor(batch_tokens, dtype=torch.long, device="cuda")
                 _ = llama.model.forward(tokens, start_pos=0)
     finally:
         model_impl.set_analysis_hook(None)
 
 
-def collect_results_for_groups(
+def finalize_collectors(
+    layer_idx: int,
+    collectors: Dict[str, ExactCovCollector],
+    site_names: Sequence[str],
+    stats_dir: Path,
+) -> None:
+    stats_dir.mkdir(parents=True, exist_ok=True)
+    for site in site_names:
+        collector = collectors[site]
+        torch.save(collector.state_dict(), stats_dir / f"layer{layer_idx}_{site}.pt")
+        del collectors[site]
+
+
+def collect_results_hybrid(
     starts: List[int],
     seq_len: int,
     token_ids: List[int],
     llama: Llama,
-    layer_idx: int,
-    groups: Sequence[Tuple[str, Sequence[str]]],
-) -> List[SubspaceResult]:
-    results: List[SubspaceResult] = []
+    layer_indices: Sequence[int],
+    batch_size: int,
+    stats_dir: Path,
+) -> None:
 
-    for group_name, site_names in groups:
-        collectors = make_collectors(site_names)
-        run_layer_collection_group(
+    small_collectors = make_layered_collectors(layer_indices, SMALL_SITE_ORDER)
+    run_global_collection(
+        starts=starts,
+        seq_len=seq_len,
+        token_ids=token_ids,
+        llama=llama,
+        layer_indices=layer_indices,
+        batch_size=batch_size,
+        collectors_by_layer=small_collectors,
+        site_names=SMALL_SITE_ORDER,
+    )
+
+    for layer_idx in layer_indices:
+        finalize_collectors(
+            layer_idx=layer_idx,
+            collectors=small_collectors[layer_idx],
+            site_names=SMALL_SITE_ORDER,
+            stats_dir=stats_dir,
+        )
+
+    for layer_idx in layer_indices:
+        large_collectors = make_collectors(LARGE_SITE_ORDER)
+        run_layer_collection(
             starts=starts,
             seq_len=seq_len,
             token_ids=token_ids,
             llama=llama,
             layer_idx=layer_idx,
-            group_name=group_name,
-            collectors=collectors,
+            batch_size=batch_size,
+            collectors=large_collectors,
+            site_names=LARGE_SITE_ORDER,
         )
-        for site in site_names:
-            collector = collectors[site]
+        finalize_collectors(
+            layer_idx=layer_idx,
+            collectors=large_collectors,
+            site_names=LARGE_SITE_ORDER,
+            stats_dir=stats_dir,
+        )
+
+
+def load_results_from_stats(
+    stats_dir: Path,
+    layer_indices: Sequence[int],
+    site_order: Sequence[str],
+) -> List[SubspaceResult]:
+    results: List[SubspaceResult] = []
+    for layer_idx in layer_indices:
+        for site in site_order:
+            stats_path = stats_dir / f"layer{layer_idx}_{site}.pt"
+            if not stats_path.exists():
+                raise FileNotFoundError(f"Missing stats file: {stats_path}")
+            state = torch.load(stats_path, map_location="cpu")
             results.append(
-                collector.finalize(
+                ExactCovCollector.finalize_from_state(
+                    state=state,
                     key=f"layer{layer_idx}.{site}",
                     layer=layer_idx,
                     site=site,
                 )
             )
-
     return results
 
 
@@ -374,7 +615,7 @@ def main() -> None:
         ckpt_dir=args.ckpt_dir,
         tokenizer_path=tokenizer_path,
         max_seq_len=args.seq_len,
-        max_batch_size=1,
+        max_batch_size=args.batch_size,
     )
 
     n_layers = len(llama.model.layers)
@@ -395,36 +636,37 @@ def main() -> None:
 
     starts = get_sample_starts(token_ids, seq_len=args.seq_len, samples=args.samples, seed=FIXED_SEED)
     print(f"Collecting activations with seq_len={args.seq_len}, samples={len(starts)}")
-    print(f"Exact streaming covariance mode, layers={layer_start}..{layer_end}")
+    print(
+        f"Exact streaming covariance mode, layers={layer_start}..{layer_end}, "
+        f"batch_size={args.batch_size} (hybrid small-site global pass + large-site per-layer pass)"
+    )
 
-    input_results: List[SubspaceResult] = []
-    output_results: List[SubspaceResult] = []
     t0 = time.perf_counter()
-
-    for layer_idx in range(layer_start, layer_end + 1):
-        print(f"\n[Layer {layer_idx}] collecting input stats...")
-        input_results.extend(
-            collect_results_for_groups(
-                starts=starts,
-                seq_len=args.seq_len,
-                token_ids=token_ids,
-                llama=llama,
-                layer_idx=layer_idx,
-                groups=INPUT_SITE_GROUPS,
-            )
-        )
-
-        print(f"[Layer {layer_idx}] collecting output stats...")
-        output_results.extend(
-            collect_results_for_groups(
-                starts=starts,
-                seq_len=args.seq_len,
-                token_ids=token_ids,
-                llama=llama,
-                layer_idx=layer_idx,
-                groups=OUTPUT_SITE_GROUPS,
-            )
-        )
+    layer_indices = list(range(layer_start, layer_end + 1))
+    stats_dir = Path(args.stats_dir)
+    print(f"Small sites (global pass): {', '.join(SMALL_SITE_ORDER)}")
+    print(f"Large sites (per-layer pass): {', '.join(LARGE_SITE_ORDER)}")
+    print(f"Saving sufficient statistics to: {stats_dir}")
+    collect_results_hybrid(
+        starts=starts,
+        seq_len=args.seq_len,
+        token_ids=token_ids,
+        llama=llama,
+        layer_indices=layer_indices,
+        batch_size=args.batch_size,
+        stats_dir=stats_dir,
+    )
+    del token_ids
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    print("Collection done. Cleared intermediate memory and loading saved stats for reporting...")
+    input_results = load_results_from_stats(stats_dir=stats_dir, layer_indices=layer_indices, site_order=INPUT_SITE_ORDER)
+    output_results = load_results_from_stats(
+        stats_dir=stats_dir,
+        layer_indices=layer_indices,
+        site_order=OUTPUT_SITE_ORDER,
+    )
 
     elapsed = time.perf_counter() - t0
 
@@ -464,6 +706,7 @@ def main() -> None:
         site_order=OUTPUT_SITE_ORDER,
     )
     print(f"\nSubspace analysis done in {elapsed:.3f} s")
+    print(f"Stats saved to: {stats_dir}")
     print(f"Input report saved to: {args.input_report_path}")
     print(f"Output report saved to: {args.output_report_path}")
 
